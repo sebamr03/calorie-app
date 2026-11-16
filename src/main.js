@@ -29,6 +29,8 @@ const ui = {
   meal: null,          // pasto preselezionato quando si aggiunge
   query: '',
   offResults: null,    // risultati online
+  recipe: null,        // bozza della ricetta in modifica
+  picking: false,      // true = sto scegliendo un ingrediente per la ricetta
   offLoading: false,
   sheet: null,         // funzione di chiusura del pannello aperto
 };
@@ -99,6 +101,7 @@ function searchLocal(q) {
   if (!tokens.length) return [];
   const scored = [];
   for (const f of allFoods()) {
+    if (ui.picking && ui.recipe && f.id === ui.recipe.id) continue;
     const name = norm(f.name + ' ' + (f.brand || ''));
     const hay = name + ' ' + norm(f.aliases);
     if (!tokens.every((t) => hay.includes(t))) continue;
@@ -215,7 +218,8 @@ async function handleScan() {
 // ---------- Rendering ----------
 function setTab(tab) {
   ui.tab = tab;
-  document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  const hl = tab === 'ricetta' ? 'alimenti' : tab;
+  document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === hl));
   render();
   window.scrollTo(0, 0);
 }
@@ -224,7 +228,9 @@ function render() {
   const top = $('#topbar');
   const view = $('#view');
   if (ui.tab === 'diario') { top.innerHTML = dateNavHTML(); view.innerHTML = diaryHTML(); }
-  if (ui.tab === 'aggiungi') { top.innerHTML = `<h1>Aggiungi</h1>${ui.date !== todayKey() ? `<span class="badge">${esc(dateLabel(ui.date))}</span>` : ''}`; view.innerHTML = addHTML(); }
+  if (ui.tab === 'ricetta') { top.innerHTML = `<button class="iconbtn" data-act="recipe-back" aria-label="Indietro">‹</button><h1>${ui.recipe && ui.recipe.id ? 'Modifica ricetta' : 'Nuova ricetta'}</h1>`; view.innerHTML = recipeHTML(); }
+  if (ui.tab === 'aggiungi' && ui.picking) { top.innerHTML = `<button class="iconbtn" data-act="recipe-return" aria-label="Torna alla ricetta">‹</button><h1>Ingrediente</h1>`; view.innerHTML = addHTML(); }
+  else if (ui.tab === 'aggiungi') { top.innerHTML = `<h1>Aggiungi</h1>${ui.date !== todayKey() ? `<span class="badge">${esc(dateLabel(ui.date))}</span>` : ''}`; view.innerHTML = addHTML(); }
   if (ui.tab === 'alimenti') { top.innerHTML = '<h1>I miei alimenti</h1>'; view.innerHTML = foodsHTML(); }
   if (ui.tab === 'obiettivi') { top.innerHTML = '<h1>Obiettivi</h1>'; view.innerHTML = targetsHTML(); }
   bindView();
@@ -333,11 +339,11 @@ function qtyLabel(e) {
 }
 
 function foodRowHTML(f, attr = 'data-food') {
-  const badge = f.source === 'off' ? '<span class="badge">OFF</span>' : f.source === 'custom' ? '<span class="badge">mio</span>' : '';
+  const badge = f.source === 'off' ? '<span class="badge">OFF</span>' : f.source === 'custom' ? '<span class="badge">mio</span>' : f.source === 'recipe' ? '<span class="badge">ricetta</span>' : '';
   const key = f.id ? f.id : 'off:' + encodeURIComponent(JSON.stringify(f));
   return `<button class="item" ${attr}="${esc(key)}">
     <div class="main"><div class="name">${esc(f.name)}${badge}</div>
-    <div class="meta">${f.brand ? esc(f.brand) + ' · ' : ''}P ${fmt1(f.p)} · G ${fmt1(f.f)} · C ${fmt1(f.c)} per 100 g</div></div>
+    <div class="meta">${f.source === 'recipe' ? esc(recipePortionText(f)) + ' · ' : ''}${f.brand ? esc(f.brand) + ' · ' : ''}P ${fmt1(f.p)} · G ${fmt1(f.f)} · C ${fmt1(f.c)} per 100 g</div></div>
     <div class="kcal">${r0(f.kcal)} kcal</div></button>`;
 }
 
@@ -348,7 +354,8 @@ function addHTML() {
       <button class="btn" data-act="newfood">✎ Crea alimento</button>
     </div>
     <div class="searchbar"><input id="q" type="search" placeholder="Cerca: olio evo, tonno, pasta…" value="${esc(q)}" autocomplete="off" /></div>`;
-  if (ui.meal) html += `<div class="hint">Verrà aggiunto a: <b>${esc(MEALS.find((m) => m[0] === ui.meal)[1])}</b></div>`;
+  if (ui.picking) html += `<div class="hint">Scegli un ingrediente per <b>${esc(ui.recipe.name || 'la ricetta')}</b>: cercalo, scansionalo o crealo.</div>`;
+  else if (ui.meal) html += `<div class="hint">Verrà aggiunto a: <b>${esc(MEALS.find((m) => m[0] === ui.meal)[1])}</b></div>`;
   html += `<div id="results">${resultsHTML()}</div>`;
   return html;
 }
@@ -377,8 +384,16 @@ function resultsHTML() {
 }
 
 function foodsHTML() {
-  const mine = data.custom;
-  let html = `<button class="btn primary block" data-act="newfood" style="margin-bottom:12px">+ Crea nuovo alimento</button>`;
+  const recipes = data.custom.filter((f) => f.source === 'recipe');
+  const mine = data.custom.filter((f) => f.source !== 'recipe');
+  let html = `<div class="actions">
+      <button class="btn primary" data-act="newrecipe">+ Ricetta / meal prep</button>
+      <button class="btn" data-act="newfood">+ Alimento</button>
+    </div>`;
+  html += `<div class="section-title">Ricette e meal prep</div>`;
+  html += recipes.length ? `<div class="list">${recipes.map((f) => foodRowHTML(f, 'data-editfood')).join('')}</div>`
+    : `<div class="hint">Crea una ricetta con gli ingredienti che usi e il numero di porzioni (es. 500 g di lenticchie divise in 5 vaschette): poi la aggiungi al diario come "1 porzione".</div>`;
+  html += `<div class="section-title">Alimenti</div>`;
   if (!mine.length) return html + `<div class="hint">Qui trovi gli alimenti che crei e i prodotti scansionati (salvati automaticamente, così li ritrovi anche senza connessione). Tocca un alimento per modificarne i valori.</div>`;
   html += `<div class="hint">Tocca un alimento per modificarlo.</div>`;
   html += `<div class="list">${mine.map((f) => foodRowHTML(f, 'data-editfood')).join('')}</div>`;
@@ -426,17 +441,25 @@ function bindView() {
     if (a.dataset.act === 'prev') { ui.date = shiftKey(ui.date, -1); render(); }
     if (a.dataset.act === 'next') { ui.date = shiftKey(ui.date, 1); render(); }
     if (a.dataset.act === 'today') { ui.date = todayKey(); render(); }
+    if (a.dataset.act === 'recipe-back') leaveRecipe();
+    if (a.dataset.act === 'recipe-return') { ui.picking = false; setTab('ricetta'); }
   };
   view.onclick = async (ev) => {
-    const el = ev.target.closest('[data-act],[data-food],[data-editfood],[data-entry],[data-addmeal],[data-day]');
+    const el = ev.target.closest('[data-act],[data-food],[data-editfood],[data-entry],[data-addmeal],[data-day],[data-ing]');
     if (!el) return;
     if (el.dataset.addmeal) { ui.meal = el.dataset.addmeal; ui.query = ''; ui.offResults = null; setTab('aggiungi'); return; }
     if (el.dataset.day) { ui.date = el.dataset.day; render(); return; }
     if (el.dataset.entry) { openEntrySheet(el.dataset.entry); return; }
     if (el.dataset.food) { openQuantitySheet(resolveFoodKey(el.dataset.food)); return; }
-    if (el.dataset.editfood) { openFoodForm(findFood(el.dataset.editfood)); return; }
+    if (el.dataset.editfood) { const f = findFood(el.dataset.editfood); f && f.source === 'recipe' ? openRecipe(f) : openFoodForm(f); return; }
     const act = el.dataset.act;
     if (act === 'scan') handleScan();
+    if (act === 'newrecipe') openRecipe(null);
+    if (act === 'add-ingredient') { ui.picking = true; ui.query = ''; ui.offResults = null; setTab('aggiungi'); }
+    if (act === 'scan-ingredient') { ui.picking = true; ui.query = ''; ui.offResults = null; setTab('aggiungi'); handleScan(); }
+    if (act === 'save-recipe') saveRecipe();
+    if (act === 'delete-recipe') deleteRecipe();
+    if (el.dataset.ing != null) { openIngredientSheet(+el.dataset.ing); return; }
     if (act === 'newfood') openFoodForm({});
     if (act === 'newfood-q') openFoodForm({ name: ui.query.trim() });
     if (act === 'offsearch') runOffSearch();
@@ -461,6 +484,7 @@ function bindView() {
     };
     q.onkeydown = (e) => { if (e.key === 'Enter') { q.blur(); if (ui.query.trim()) runOffSearchIfFew(); } };
   }
+  bindRecipeInputs();
   ['#t-kcal', '#t-p', '#t-f', '#t-c'].forEach((s) => { const i = $(s); if (i) i.oninput = updateTargetInfo; });
   const imp = $('#import-file');
   if (imp) imp.onchange = () => importBackup(imp.files[0]);
@@ -514,7 +538,7 @@ function unitOptions(food) {
   return opts;
 }
 
-function quantitySheetHTML(food, { qty, unit, meal, editing }) {
+function quantitySheetHTML(food, { qty, unit, meal, editing, ingredient }) {
   const opts = unitOptions(food);
   return `<h2>${esc(food.name)}</h2>
     <div class="subtitle">${food.brand ? esc(food.brand) + ' · ' : ''}per 100 g: ${r0(food.kcal)} kcal · P ${fmt1(food.p)} · G ${fmt1(food.f)} · C ${fmt1(food.c)}</div>
@@ -523,13 +547,13 @@ function quantitySheetHTML(food, { qty, unit, meal, editing }) {
       <div class="field"><label>Unità</label><select id="unit">${opts.map(([l, g]) =>
         `<option value="${esc(l)}" ${l === unit ? 'selected' : ''}>${esc(l === 'g' || l === 'ml' ? l : `${l} (${fmt1(g)} g)`)}</option>`).join('')}</select></div>
     </div>
-    <div class="field"><label>Pasto</label><div class="chips" id="meals">${MEALS.map(([k, l]) =>
-      `<button class="chip ${k === meal ? 'on' : ''}" data-meal="${k}">${l}</button>`).join('')}</div></div>
+    ${ingredient ? '' : `<div class="field"><label>Pasto</label><div class="chips" id="meals">${MEALS.map(([k, l]) =>
+      `<button class="chip ${k === meal ? 'on' : ''}" data-meal="${k}">${l}</button>`).join('')}</div></div>`}
     <div class="totals" id="totals"></div>
-    <button class="btn primary block" id="confirm">${editing ? 'Salva modifiche' : 'Aggiungi al diario'}</button>
+    <button class="btn primary block" id="confirm">${editing ? 'Salva modifiche' : ingredient ? 'Aggiungi alla ricetta' : 'Aggiungi al diario'}</button>
     <div class="row-btns">
       ${editing ? '<button class="btn danger" id="delete">Elimina</button>' : ''}
-      ${food.id && food.source !== 'base' ? '<button class="btn" id="editfood">Modifica alimento</button>' : ''}
+      ${food.id && food.source !== 'base' && !ingredient ? '<button class="btn" id="editfood">Modifica alimento</button>' : ''}
     </div>`;
 }
 
@@ -549,7 +573,7 @@ function bindQuantitySheet(sheet, food, state, onConfirm) {
     else if (u !== 'g' && u !== 'ml' && num(q.value) >= 5) q.value = 1;
     upd();
   };
-  sheet.querySelector('#meals').onclick = (ev) => {
+  if (sheet.querySelector('#meals')) sheet.querySelector('#meals').onclick = (ev) => {
     const b = ev.target.closest('[data-meal]'); if (!b) return;
     state.meal = b.dataset.meal;
     sheet.querySelectorAll('#meals .chip').forEach((c) => c.classList.toggle('on', c === b));
@@ -560,7 +584,7 @@ function bindQuantitySheet(sheet, food, state, onConfirm) {
     onConfirm({ grams: g, qty: num(sheet.querySelector('#qty').value), unit: sheet.querySelector('#unit').value, meal: state.meal });
   };
   const ef = sheet.querySelector('#editfood');
-  if (ef) ef.onclick = () => openFoodForm(food);
+  if (ef) ef.onclick = () => (food.source === 'recipe' ? (closeSheet(), openRecipe(food)) : openFoodForm(food));
   upd();
 }
 
@@ -571,6 +595,20 @@ function openQuantitySheet(food) {
   const prefer = opts.find(([l]) => l !== 'g' && l !== 'ml');
   const state = { meal: ui.meal || defaultMeal() };
   const init = prefer ? { qty: 1, unit: prefer[0] } : { qty: 100, unit: opts.some((o) => o[0] === 'ml') ? 'ml' : 'g' };
+  if (ui.picking && ui.recipe) {
+    openSheet(quantitySheetHTML(food, { ...init, ingredient: true }), (sheet) =>
+      bindQuantitySheet(sheet, food, state, async ({ grams, qty, unit }) => {
+        const f = food.source === 'off' ? adoptOffFood(food) : food;
+        ui.recipe.ingredients.push({ foodId: f.id, name: f.name, grams, qty, unit, ...macrosFor(f, grams) });
+        ui.recipe.dirty = true;
+        touchRecent(f.id);
+        await save();
+        closeSheet();
+        ui.picking = false; ui.query = ''; ui.offResults = null;
+        setTab('ricetta');
+      }));
+    return;
+  }
   openSheet(quantitySheetHTML(food, { ...init, meal: state.meal }), (sheet) =>
     bindQuantitySheet(sheet, food, state, async ({ grams, qty, unit, meal }) => {
       const f = food.source === 'off' ? adoptOffFood(food) : food;
@@ -663,6 +701,129 @@ function openFoodForm(food) {
   });
 }
 
+// ---------- Ricette / meal prep ----------
+function computeRecipe(r) {
+  const tot = { kcal: 0, p: 0, f: 0, c: 0 };
+  let raw = 0;
+  for (const i of r.ingredients) { tot.kcal += i.kcal; tot.p += i.p; tot.f += i.f; tot.c += i.c; raw += i.grams; }
+  const weight = num(r.cookedWeight) > 0 ? num(r.cookedWeight) : raw;
+  const portions = Math.max(1, num(r.portions) || 1);
+  const k = weight > 0 ? 100 / weight : 0;
+  return {
+    tot, raw, weight, portions, portionG: weight / portions,
+    per100: { kcal: tot.kcal * k, p: tot.p * k, f: tot.f * k, c: tot.c * k },
+    perPortion: { kcal: tot.kcal / portions, p: tot.p / portions, f: tot.f / portions, c: tot.c / portions },
+  };
+}
+function recipePortionText(f) {
+  const r = f.recipe || {};
+  const g = (f.units && f.units.porzione) || 0;
+  return `${r.portions || 1} porz. da ${r0(g)} g = ${r0((f.kcal * g) / 100)} kcal`;
+}
+function openRecipe(food) {
+  ui.recipe = food
+    ? { id: food.id, name: food.name, portions: food.recipe?.portions || 1, cookedWeight: food.recipe?.cookedWeight || '',
+        ingredients: (food.recipe?.ingredients || []).map((i) => ({ ...i })), dirty: false }
+    : { id: null, name: '', portions: 4, cookedWeight: '', ingredients: [], dirty: false };
+  ui.picking = false;
+  setTab('ricetta');
+}
+function recipeValuesHTML() {
+  const c = computeRecipe(ui.recipe);
+  if (!ui.recipe.ingredients.length) return `<div class="hint" style="margin:0">Aggiungi gli ingredienti per vedere i valori.</div>`;
+  return `<div class="totals" style="margin-top:0">
+      <div><b>${r0(c.perPortion.kcal)}</b><span>kcal</span></div><div><b class="dot-p">${fmt1(c.perPortion.p)}</b><span>proteine</span></div>
+      <div><b class="dot-f">${fmt1(c.perPortion.f)}</b><span>grassi</span></div><div><b class="dot-c">${fmt1(c.perPortion.c)}</b><span>carbo</span></div>
+    </div>
+    <div class="hint" style="margin:0">Per porzione (${r0(c.portionG)} g) · ricetta intera ${r0(c.weight)} g = ${r0(c.tot.kcal)} kcal · per 100 g ${r0(c.per100.kcal)} kcal${num(ui.recipe.cookedWeight) > 0 ? '' : '<br>Peso calcolato dalla somma degli ingredienti (a crudo).'}</div>`;
+}
+function recipeHTML() {
+  const r = ui.recipe;
+  if (!r) return '';
+  const ing = r.ingredients.map((e, i) => `<div class="entry" data-ing="${i}">
+      <div class="main"><div class="name">${esc(e.name)}</div>
+      <div class="meta">${esc(qtyLabel(e))} · <span class="dot-p">P ${fmt1(e.p)}</span> · <span class="dot-f">G ${fmt1(e.f)}</span> · <span class="dot-c">C ${fmt1(e.c)}</span></div></div>
+      <div class="kcal">${r0(e.kcal)}</div></div>`).join('');
+  return `<div class="card">
+      <div class="field"><label>Nome</label><input id="r-name" type="text" value="${esc(r.name)}" placeholder="es. Lenticchie meal prep"></div>
+      <div class="grid2">
+        <div class="field"><label>Porzioni</label><input id="r-portions" type="number" inputmode="numeric" min="1" value="${esc(r.portions)}"></div>
+        <div class="field"><label>Peso totale cotto (g)</label><input id="r-weight" type="number" inputmode="decimal" placeholder="facoltativo" value="${esc(r.cookedWeight)}"></div>
+      </div>
+      <div class="hint" style="margin:0">Il peso cotto serve se vuoi registrare a grammi (es. 230 g dalla pentola). Se lo lasci vuoto, uso la somma degli ingredienti.</div>
+    </div>
+    <div class="card"><h2>Ingredienti <span class="sub">${r.ingredients.length ? 'tocca per modificare' : ''}</span></h2>
+      ${ing || '<div class="empty">Nessun ingrediente</div>'}
+      <div class="actions" style="margin:10px 0 0">
+        <button class="btn" data-act="add-ingredient">+ Ingrediente</button>
+        <button class="btn" data-act="scan-ingredient">▦ Scansiona</button>
+      </div>
+    </div>
+    <div class="card"><h2>Valori per porzione</h2><div id="r-values">${recipeValuesHTML()}</div></div>
+    <button class="btn primary block" data-act="save-recipe">Salva ricetta</button>
+    ${r.id ? '<div class="row-btns"><button class="btn danger" data-act="delete-recipe">Elimina ricetta</button></div>' : ''}`;
+}
+function bindRecipeInputs() {
+  const n = $('#r-name');
+  if (!n) return;
+  const upd = () => {
+    ui.recipe.name = n.value; ui.recipe.portions = $('#r-portions').value; ui.recipe.cookedWeight = $('#r-weight').value;
+    ui.recipe.dirty = true;
+    $('#r-values').innerHTML = recipeValuesHTML();
+  };
+  n.oninput = upd; $('#r-portions').oninput = upd; $('#r-weight').oninput = upd;
+}
+function openIngredientSheet(idx) {
+  const e = ui.recipe.ingredients[idx];
+  if (!e) return;
+  const k = 100 / e.grams;
+  const src = findFood(e.foodId);
+  const food = { name: e.name, kcal: e.kcal * k, p: e.p * k, f: e.f * k, c: e.c * k, units: (src && src.units) || {}, source: 'base' };
+  const unitOk = unitOptions(food).some((o) => o[0] === e.unit);
+  openSheet(quantitySheetHTML(food, { qty: unitOk ? e.qty : r1(e.grams), unit: unitOk ? e.unit : 'g', editing: true, ingredient: true }), (sheet) => {
+    bindQuantitySheet(sheet, food, {}, ({ grams, qty, unit }) => {
+      Object.assign(e, { grams, qty, unit }, macrosFor(food, grams));
+      ui.recipe.dirty = true; closeSheet(); render();
+    });
+    sheet.querySelector('#delete').onclick = () => {
+      ui.recipe.ingredients.splice(idx, 1);
+      ui.recipe.dirty = true; closeSheet(); render();
+    };
+  });
+}
+async function saveRecipe() {
+  const r = ui.recipe;
+  if (!r.name.trim()) { toast('Dai un nome alla ricetta'); return; }
+  if (!r.ingredients.length) { toast('Aggiungi almeno un ingrediente'); return; }
+  const c = computeRecipe(r);
+  const rec = {
+    name: r.name.trim(), brand: '', barcode: '', source: 'recipe',
+    kcal: r1(c.per100.kcal), p: r1(c.per100.p), f: r1(c.per100.f), c: r1(c.per100.c),
+    units: { porzione: r1(c.portionG), 'ricetta intera': r1(c.weight) },
+    recipe: { ingredients: r.ingredients, portions: c.portions, cookedWeight: num(r.cookedWeight) || '' },
+  };
+  if (r.id) Object.assign(data.custom.find((x) => x.id === r.id), rec);
+  else data.custom.unshift({ id: 'c' + uid(), ...rec });
+  await save();
+  ui.recipe = null;
+  toast(`Ricetta salvata: ${r0(c.perPortion.kcal)} kcal a porzione`);
+  setTab('alimenti');
+}
+async function deleteRecipe() {
+  if (!confirm(`Eliminare la ricetta "${ui.recipe.name}"? Le voci già nel diario restano.`)) return;
+  data.custom = data.custom.filter((x) => x.id !== ui.recipe.id);
+  data.recent = data.recent.filter((x) => x !== ui.recipe.id);
+  await save();
+  ui.recipe = null;
+  toast('Ricetta eliminata');
+  setTab('alimenti');
+}
+function leaveRecipe() {
+  if (ui.recipe && ui.recipe.dirty && !confirm('Uscire senza salvare la ricetta?')) return;
+  ui.recipe = null; ui.picking = false;
+  setTab('alimenti');
+}
+
 // ---------- Backup ----------
 async function exportBackup() {
   const json = JSON.stringify({ app: 'calorie', version: 1, exportedAt: new Date().toISOString(), data }, null, 1);
@@ -695,6 +856,7 @@ async function init() {
   await load();
   document.querySelectorAll('#tabbar button').forEach((b) => {
     b.onclick = () => {
+      if (ui.picking || ui.tab === 'ricetta') { ui.picking = false; ui.recipe = null; }
       if (b.dataset.tab === 'aggiungi' && ui.tab !== 'aggiungi') ui.meal = null;
       setTab(b.dataset.tab);
     };
@@ -702,6 +864,8 @@ async function init() {
   if (NATIVE) {
     App.addListener('backButton', () => {
       if (ui.sheet) closeSheet();
+      else if (ui.tab === 'aggiungi' && ui.picking) { ui.picking = false; setTab('ricetta'); }
+      else if (ui.tab === 'ricetta') leaveRecipe();
       else if (ui.tab !== 'diario') setTab('diario');
       else App.exitApp();
     });
