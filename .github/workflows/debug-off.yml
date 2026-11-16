@@ -1,0 +1,27 @@
+name: Debug OFF
+on:
+  push:
+    branches: [debug-off]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          F="code,product_name,product_name_it,brands,nutriments"
+          for q in "yogurt greco 0% esselunga" "yogurt greco esselunga" "yogurt greco 0%"; do
+            e=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$q")
+            echo "=== cgi search: $q"
+            curl -s -m 40 -w "\nHTTP %{http_code} %{time_total}s\n" -A "TracciaCalorie/1.0" "https://it.openfoodfacts.org/cgi/search.pl?search_terms=$e&search_simple=1&action=process&json=1&page_size=10&fields=$F" | python3 -c "
+          import sys,json
+          raw=sys.stdin.read(); body,_,tail=raw.rpartition('\nHTTP'); print('HTTP'+tail.strip())
+          try:
+            j=json.loads(body); print('count',j.get('count')); [print(' -',p.get('product_name'),'|',p.get('product_name_it'),'|',p.get('brands'),'| kcal',(p.get('nutriments')or{}).get('energy-kcal_100g')) for p in j.get('products',[])[:8]]
+          except Exception as ex: print('NOT JSON:',body[:300])"
+            echo "=== search-a-licious: $q"
+            curl -s -m 40 -w "\nHTTP %{http_code} %{time_total}s\n" -A "TracciaCalorie/1.0" "https://search.openfoodfacts.org/search?q=$e&langs=it&page_size=10&fields=$F" | python3 -c "
+          import sys,json
+          raw=sys.stdin.read(); body,_,tail=raw.rpartition('\nHTTP'); print('HTTP'+tail.strip())
+          try:
+            j=json.loads(body); print('count',j.get('count')); [print(' -',p.get('product_name'),'|',p.get('product_name_it'),'|',p.get('brands'),'| kcal',(p.get('nutriments')or{}).get('energy-kcal_100g')) for p in j.get('hits',[])[:8]]
+          except Exception as ex: print('NOT JSON:',body[:300])"
+          done
