@@ -255,8 +255,8 @@ function ringSVG(frac, over) {
   const R = 50, C = 2 * Math.PI * R, v = Math.max(0, Math.min(1, frac));
   return `<svg width="116" height="116" viewBox="0 0 116 116">
     <circle cx="58" cy="58" r="${R}" fill="none" stroke="var(--line)" stroke-width="11"/>
-    <circle cx="58" cy="58" r="${R}" fill="none" stroke="${over ? 'var(--over)' : 'var(--accent)'}" stroke-width="11"
-      stroke-linecap="round" stroke-dasharray="${C * v} ${C}"/>
+    ${v > 0 ? `<circle cx="58" cy="58" r="${R}" fill="none" stroke="${over ? 'var(--over)' : 'var(--accent)'}" stroke-width="11"
+      stroke-linecap="round" stroke-dasharray="${C * v} ${C}"/>` : ''}
   </svg>`;
 }
 
