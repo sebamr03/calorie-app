@@ -1,0 +1,712 @@
+import { Capacitor } from '@capacitor/core';
+import { Preferences } from '@capacitor/preferences';
+import { App } from '@capacitor/app';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import { BarcodeScanner } from '@capacitor-mlkit/barcode-scanning';
+import { BASE_FOODS } from './foods-db.js';
+
+const NATIVE = Capacitor.isNativePlatform();
+const STORE_KEY = 'calorie-data-v1';
+const MEALS = [
+  ['colazione', 'Colazione'],
+  ['pranzo', 'Pranzo'],
+  ['spuntino', 'Spuntini'],
+  ['cena', 'Cena'],
+];
+const OFF_UA = 'TracciaCalorie/1.0 (app personale)';
+
+// ---------- Stato ----------
+let data = {
+  targets: { kcal: 2000, p: 130, f: 65, c: 225 },
+  custom: [],       // alimenti creati dall'utente o salvati da Open Food Facts
+  log: {},          // { 'YYYY-MM-DD': [voci] }
+  recent: [],       // id alimenti usati di recente
+};
+const ui = {
+  tab: 'diario',
+  date: todayKey(),
+  meal: null,          // pasto preselezionato quando si aggiunge
+  query: '',
+  offResults: null,    // risultati online
+  offLoading: false,
+  sheet: null,         // funzione di chiusura del pannello aperto
+};
+
+const baseFoods = BASE_FOODS.map((r, i) => ({
+  id: 'b' + i, name: r[0], kcal: r[1], p: r[2], f: r[3], c: r[4],
+  units: r[5] || {}, aliases: r[6] || '', source: 'base',
+}));
+
+// ---------- Utilità ----------
+function todayKey(d = new Date()) {
+  const z = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
+function parseKey(k) { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); }
+function shiftKey(k, days) { const d = parseKey(k); d.setDate(d.getDate() + days); return todayKey(d); }
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function norm(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9% ]/g, ' '); }
+function num(v) { const n = parseFloat(String(v).replace(',', '.')); return isFinite(n) ? n : 0; }
+function r0(n) { return Math.round(n); }
+function r1(n) { return Math.round(n * 10) / 10; }
+function fmt1(n) { return r1(n).toLocaleString('it-IT'); }
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function toast(msg, ms = 2200) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+function defaultMeal() {
+  const h = new Date().getHours();
+  if (h < 11) return 'colazione';
+  if (h < 15) return 'pranzo';
+  if (h < 18) return 'spuntino';
+  return 'cena';
+}
+
+// ---------- Persistenza ----------
+async function load() {
+  try {
+    const raw = NATIVE ? (await Preferences.get({ key: STORE_KEY })).value : localStorage.getItem(STORE_KEY);
+    if (raw) data = { ...data, ...JSON.parse(raw) };
+  } catch (e) { console.error(e); }
+}
+async function save() {
+  const raw = JSON.stringify(data);
+  try {
+    if (NATIVE) await Preferences.set({ key: STORE_KEY, value: raw });
+    else localStorage.setItem(STORE_KEY, raw);
+  } catch (e) { console.error(e); toast('Errore nel salvataggio'); }
+}
+
+// ---------- Alimenti ----------
+function allFoods() { return [...data.custom, ...baseFoods]; }
+function findFood(id) { return allFoods().find((f) => f.id === id); }
+function macrosFor(food, grams) {
+  const k = grams / 100;
+  return { kcal: food.kcal * k, p: food.p * k, f: food.f * k, c: food.c * k };
+}
+function searchLocal(q) {
+  const tokens = norm(q).split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const scored = [];
+  for (const f of allFoods()) {
+    const name = norm(f.name + ' ' + (f.brand || ''));
+    const hay = name + ' ' + norm(f.aliases);
+    if (!tokens.every((t) => hay.includes(t))) continue;
+    let score = 0;
+    if (name.startsWith(tokens[0])) score += 3;
+    if (tokens.every((t) => name.includes(t))) score += 2;
+    if (f.source !== 'base') score += 1;
+    if (data.recent.includes(f.id)) score += 1;
+    scored.push([score, f]);
+  }
+  return scored.sort((a, b) => b[0] - a[0] || a[1].name.localeCompare(b[1].name)).map((x) => x[1]).slice(0, 40);
+}
+function touchRecent(id) {
+  data.recent = [id, ...data.recent.filter((x) => x !== id)].slice(0, 25);
+}
+
+// ---------- Open Food Facts ----------
+function offToFood(p, code) {
+  const n = p.nutriments || {};
+  let kcal = n['energy-kcal_100g'];
+  if (kcal == null && n['energy_100g'] != null) kcal = n['energy_100g'] / 4.184;
+  if (kcal == null) return null;
+  const units = {};
+  const sq = parseFloat(p.serving_quantity);
+  if (sq > 0) units[`porzione${p.serving_size ? ' (' + p.serving_size + ')' : ''}`] = sq;
+  const pq = parseFloat(p.product_quantity);
+  if (pq > 0 && pq !== sq && pq <= 2000) units['confezione intera'] = pq;
+  return {
+    name: (p.product_name_it || p.product_name || 'Prodotto senza nome').trim(),
+    brand: (p.brands || '').split(',')[0].trim(),
+    kcal: r1(kcal), p: r1(n.proteins_100g || 0), f: r1(n.fat_100g || 0), c: r1(n.carbohydrates_100g || 0),
+    units, barcode: code || p.code || '', source: 'off',
+  };
+}
+const OFF_FIELDS = 'code,product_name,product_name_it,brands,nutriments,serving_quantity,serving_size,product_quantity';
+
+async function offByBarcode(code) {
+  const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=${OFF_FIELDS}`,
+    { headers: { 'User-Agent': OFF_UA } });
+  if (res.status === 404) return { found: false };
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const j = await res.json();
+  if (j.status !== 1 || !j.product) return { found: false };
+  return { found: true, food: offToFood(j.product, code), name: j.product.product_name_it || j.product.product_name };
+}
+async function offSearch(q) {
+  const url = `https://it.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=25&fields=${OFF_FIELDS}`;
+  const res = await fetch(url, { headers: { 'User-Agent': OFF_UA } });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const j = await res.json();
+  return (j.products || []).map((p) => offToFood(p)).filter((f) => f && f.name && f.name !== 'Prodotto senza nome');
+}
+// Salva (o aggiorna) un prodotto OFF tra gli alimenti locali, così resta disponibile anche offline
+function adoptOffFood(food) {
+  if (food.id) return food;
+  const existing = food.barcode && data.custom.find((f) => f.barcode === food.barcode);
+  if (existing) return existing;
+  const f = { ...food, id: 'c' + uid() };
+  data.custom.unshift(f);
+  return f;
+}
+
+// ---------- Scanner ----------
+async function scanBarcode() {
+  if (!NATIVE) {
+    const code = prompt('Scanner disponibile solo nell\'app Android.\nInserisci il codice a barre:');
+    return code ? code.trim() : null;
+  }
+  try {
+    const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
+    if (!available) {
+      toast('Installo il modulo scanner di Google, attendi qualche secondo…', 4000);
+      await new Promise(async (resolve, reject) => {
+        const h = await BarcodeScanner.addListener('googleBarcodeScannerModuleInstallProgress', (ev) => {
+          if (ev.state === 4) { h.remove(); resolve(); }
+          if (ev.state === 3 || ev.state === 5) { h.remove(); reject(new Error('install failed')); }
+        });
+        await BarcodeScanner.installGoogleBarcodeScannerModule();
+        setTimeout(async () => {
+          const r = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
+          if (r.available) { h.remove(); resolve(); }
+        }, 8000);
+      });
+    }
+    const { barcodes } = await BarcodeScanner.scan({ formats: ['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E'] });
+    const b = barcodes && barcodes[0];
+    return b ? (b.rawValue || b.displayValue) : null;
+  } catch (e) {
+    const msg = String(e && e.message || e);
+    if (/cancel/i.test(msg)) return null;
+    console.error(e);
+    const code = prompt('Impossibile avviare lo scanner. Inserisci il codice a mano:');
+    return code ? code.trim() : null;
+  }
+}
+
+async function handleScan() {
+  const code = await scanBarcode();
+  if (!code) return;
+  const local = data.custom.find((f) => f.barcode === code);
+  if (local) { openQuantitySheet(local); return; }
+  toast('Cerco il prodotto…');
+  try {
+    const r = await offByBarcode(code);
+    if (r.found && r.food) { openQuantitySheet(r.food); return; }
+    toast(r.found ? 'Prodotto trovato ma senza valori nutrizionali: inseriscili tu' : 'Prodotto non trovato: crealo tu', 3000);
+    openFoodForm({ barcode: code, name: r.name || '' });
+  } catch (e) {
+    toast('Nessuna connessione: crea l\'alimento a mano', 3000);
+    openFoodForm({ barcode: code });
+  }
+}
+
+// ---------- Rendering ----------
+function setTab(tab) {
+  ui.tab = tab;
+  document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  render();
+  window.scrollTo(0, 0);
+}
+
+function render() {
+  const top = $('#topbar');
+  const view = $('#view');
+  if (ui.tab === 'diario') { top.innerHTML = dateNavHTML(); view.innerHTML = diaryHTML(); }
+  if (ui.tab === 'aggiungi') { top.innerHTML = `<h1>Aggiungi</h1>${ui.date !== todayKey() ? `<span class="badge">${esc(dateLabel(ui.date))}</span>` : ''}`; view.innerHTML = addHTML(); }
+  if (ui.tab === 'alimenti') { top.innerHTML = '<h1>I miei alimenti</h1>'; view.innerHTML = foodsHTML(); }
+  if (ui.tab === 'obiettivi') { top.innerHTML = '<h1>Obiettivi</h1>'; view.innerHTML = targetsHTML(); }
+  bindView();
+}
+
+function dateLabel(k) {
+  if (k === todayKey()) return 'Oggi';
+  if (k === shiftKey(todayKey(), -1)) return 'Ieri';
+  if (k === shiftKey(todayKey(), 1)) return 'Domani';
+  return parseKey(k).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+function dateNavHTML() {
+  const d = parseKey(ui.date);
+  return `<div class="datenav">
+    <button class="iconbtn" data-act="prev" aria-label="Giorno precedente">‹</button>
+    <div class="label" data-act="today">${esc(dateLabel(ui.date))}<small>${esc(d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' }))}</small></div>
+    <button class="iconbtn" data-act="next" aria-label="Giorno successivo">›</button>
+  </div>`;
+}
+
+function dayTotals(key) {
+  const t = { kcal: 0, p: 0, f: 0, c: 0 };
+  for (const e of data.log[key] || []) { t.kcal += e.kcal; t.p += e.p; t.f += e.f; t.c += e.c; }
+  return t;
+}
+
+function ringSVG(frac, over) {
+  const R = 50, C = 2 * Math.PI * R, v = Math.max(0, Math.min(1, frac));
+  return `<svg width="116" height="116" viewBox="0 0 116 116">
+    <circle cx="58" cy="58" r="${R}" fill="none" stroke="var(--line)" stroke-width="11"/>
+    <circle cx="58" cy="58" r="${R}" fill="none" stroke="${over ? 'var(--over)' : 'var(--accent)'}" stroke-width="11"
+      stroke-linecap="round" stroke-dasharray="${C * v} ${C}"/>
+  </svg>`;
+}
+
+function macroBar(label, val, target, color) {
+  const over = target > 0 && val > target * 1.05;
+  const pct = target > 0 ? Math.min(100, (val / target) * 100) : 0;
+  return `<div class="macro">
+    <div class="row"><b style="color:${color}">${label}</b><span class="${over ? 'over' : ''}">${fmt1(val)} / ${r0(target)} g</span></div>
+    <div class="bar"><i style="width:${pct}%;background:${over ? 'var(--over)' : color}"></i></div>
+  </div>`;
+}
+
+function diaryHTML() {
+  const t = dayTotals(ui.date);
+  const T = data.targets;
+  const rem = T.kcal - t.kcal;
+  const over = rem < 0;
+  let html = `<div class="card">
+    <div class="summary">
+      <div class="ring">${ringSVG(T.kcal ? t.kcal / T.kcal : 0, over)}
+        <div class="center"><div class="big ${over ? 'over' : ''}">${r0(Math.abs(rem))}</div><div class="small">${over ? 'kcal in eccesso' : 'kcal rimanenti'}</div></div>
+      </div>
+      <div class="macros">
+        ${macroBar('Proteine', t.p, T.p, 'var(--p)')}
+        ${macroBar('Grassi', t.f, T.f, 'var(--f)')}
+        ${macroBar('Carboidrati', t.c, T.c, 'var(--c)')}
+      </div>
+    </div>
+    <div class="kpis">
+      <div><b>${r0(T.kcal)}</b>Obiettivo</div>
+      <div><b>${r0(t.kcal)}</b>Assunte</div>
+      <div><b class="${over ? 'over' : ''}">${over ? '+' : ''}${r0(-rem)}</b>Differenza</div>
+    </div>
+  </div>`;
+
+  for (const [key, label] of MEALS) {
+    const entries = (data.log[ui.date] || []).filter((e) => e.meal === key);
+    const kc = entries.reduce((s, e) => s + e.kcal, 0);
+    html += `<div class="card"><div class="meal-head"><h3>${label}</h3><span class="kc">${r0(kc)} kcal</span></div>`;
+    if (!entries.length) html += `<div class="empty">Nessun alimento</div>`;
+    for (const e of entries) {
+      html += `<div class="entry" data-entry="${e.id}">
+        <div class="main"><div class="name">${esc(e.name)}</div>
+        <div class="meta">${esc(qtyLabel(e))} · <span class="dot-p">P ${fmt1(e.p)}</span> · <span class="dot-f">G ${fmt1(e.f)}</span> · <span class="dot-c">C ${fmt1(e.c)}</span></div></div>
+        <div class="kcal">${r0(e.kcal)}</div></div>`;
+    }
+    html += `<button class="addline" data-addmeal="${key}">+ Aggiungi a ${label.toLowerCase()}</button></div>`;
+  }
+
+  html += weekHTML();
+  return html;
+}
+
+function weekHTML() {
+  const days = [];
+  for (let i = 6; i >= 0; i--) days.push(shiftKey(ui.date, -i));
+  const vals = days.map((k) => dayTotals(k).kcal);
+  const T = data.targets.kcal || 1;
+  const max = Math.max(T * 1.2, ...vals);
+  const avg = vals.filter((v) => v > 0);
+  const avgTxt = avg.length ? `media ${r0(avg.reduce((a, b) => a + b, 0) / avg.length)} kcal` : '';
+  return `<div class="card"><h2>Ultimi 7 giorni <span class="sub">${avgTxt}</span></h2>
+    <div class="week">
+      <div class="target" style="bottom:${(T / max) * 72 + 18}px"></div>
+      ${days.map((k, i) => `<div class="col ${k === ui.date ? 'sel' : ''}" data-day="${k}">
+        <i class="${vals[i] > T * 1.05 ? 'over' : ''}" style="height:${(vals[i] / max) * 72}px"></i>
+        <span>${parseKey(k).toLocaleDateString('it-IT', { weekday: 'narrow' })}</span></div>`).join('')}
+    </div></div>`;
+}
+
+function qtyLabel(e) {
+  if (e.unit && e.unit !== 'g' && e.unit !== 'ml') return `${fmt1(e.qty)} × ${e.unit} (${r0(e.grams)} g)`;
+  return `${r0(e.grams)} ${e.unit === 'ml' ? 'ml' : 'g'}`;
+}
+
+function foodRowHTML(f, attr = 'data-food') {
+  const badge = f.source === 'off' ? '<span class="badge">OFF</span>' : f.source === 'custom' ? '<span class="badge">mio</span>' : '';
+  const key = f.id ? f.id : 'off:' + encodeURIComponent(JSON.stringify(f));
+  return `<button class="item" ${attr}="${esc(key)}">
+    <div class="main"><div class="name">${esc(f.name)}${badge}</div>
+    <div class="meta">${f.brand ? esc(f.brand) + ' · ' : ''}P ${fmt1(f.p)} · G ${fmt1(f.f)} · C ${fmt1(f.c)} per 100 g</div></div>
+    <div class="kcal">${r0(f.kcal)} kcal</div></button>`;
+}
+
+function addHTML() {
+  const q = ui.query;
+  let html = `<div class="actions">
+      <button class="btn primary" data-act="scan">▦ Scansiona</button>
+      <button class="btn" data-act="newfood">✎ Crea alimento</button>
+    </div>
+    <div class="searchbar"><input id="q" type="search" placeholder="Cerca: olio evo, tonno, pasta…" value="${esc(q)}" autocomplete="off" /></div>`;
+  if (ui.meal) html += `<div class="hint">Verrà aggiunto a: <b>${esc(MEALS.find((m) => m[0] === ui.meal)[1])}</b></div>`;
+  html += `<div id="results">${resultsHTML()}</div>`;
+  return html;
+}
+
+function resultsHTML() {
+  const q = ui.query.trim();
+  let html = '';
+  if (!q) {
+    const rec = data.recent.map(findFood).filter(Boolean);
+    if (rec.length) html += `<div class="section-title">Recenti</div><div class="list">${rec.map((f) => foodRowHTML(f)).join('')}</div>`;
+    else html += `<div class="hint">Cerca un alimento per nome, scansiona il codice a barre di un prodotto oppure crea un alimento con i tuoi valori.</div>`;
+    return html;
+  }
+  const local = searchLocal(q);
+  html += `<div class="section-title">Risultati</div>`;
+  html += local.length ? `<div class="list">${local.map((f) => foodRowHTML(f)).join('')}</div>` : `<div class="hint">Nessun alimento trovato in locale.</div>`;
+  html += `<div class="section-title">Online · Open Food Facts</div>`;
+  if (ui.offLoading) html += `<div class="spinner">Ricerca in corso…</div>`;
+  else if (ui.offResults && ui.offResults.q === q) {
+    html += ui.offResults.error ? `<div class="hint">${esc(ui.offResults.error)}</div>`
+      : ui.offResults.items.length ? `<div class="list">${ui.offResults.items.map((f) => foodRowHTML(f)).join('')}</div>`
+      : `<div class="hint">Nessun prodotto trovato online.</div>`;
+  } else html += `<button class="btn block" data-act="offsearch">Cerca prodotti di marca online</button>`;
+  html += `<button class="addline" data-act="newfood-q">+ Non lo trovi? Crea "${esc(q)}"</button>`;
+  return html;
+}
+
+function foodsHTML() {
+  const mine = data.custom;
+  let html = `<button class="btn primary block" data-act="newfood" style="margin-bottom:12px">+ Crea nuovo alimento</button>`;
+  if (!mine.length) return html + `<div class="hint">Qui trovi gli alimenti che crei e i prodotti scansionati (salvati automaticamente, così li ritrovi anche senza connessione). Tocca un alimento per modificarne i valori.</div>`;
+  html += `<div class="hint">Tocca un alimento per modificarlo.</div>`;
+  html += `<div class="list">${mine.map((f) => foodRowHTML(f, 'data-editfood')).join('')}</div>`;
+  return html;
+}
+
+function targetsHTML() {
+  const T = data.targets;
+  const fromMacros = T.p * 4 + T.f * 9 + T.c * 4;
+  const pct = (g, k) => (T.kcal ? r0((g * k / T.kcal) * 100) : 0);
+  return `<div class="card">
+      <h2>Target giornalieri</h2>
+      <div class="field"><label>Calorie (kcal)</label><input id="t-kcal" type="number" inputmode="decimal" value="${T.kcal}"></div>
+      <div class="grid2" style="grid-template-columns:1fr 1fr 1fr">
+        <div class="field"><label class="dot-p">Proteine (g)</label><input id="t-p" type="number" inputmode="decimal" value="${T.p}"></div>
+        <div class="field"><label class="dot-f">Grassi (g)</label><input id="t-f" type="number" inputmode="decimal" value="${T.f}"></div>
+        <div class="field"><label class="dot-c">Carboidrati (g)</label><input id="t-c" type="number" inputmode="decimal" value="${T.c}"></div>
+      </div>
+      <div class="hint" id="t-info">Dai macro risultano <b>${r0(fromMacros)} kcal</b> (P ${pct(T.p, 4)}% · G ${pct(T.f, 9)}% · C ${pct(T.c, 4)}%).
+        ${Math.abs(fromMacros - T.kcal) > 50 ? `<br>Non coincide con il target di ${r0(T.kcal)} kcal.` : ''}</div>
+      <div class="row-btns">
+        <button class="btn" data-act="kcal-from-macros">Calcola kcal dai macro</button>
+        <button class="btn primary" data-act="save-targets">Salva</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Backup dei dati</h2>
+      <div class="hint" style="margin:0 0 10px">I dati sono salvati solo su questo telefono. Esporta un backup ogni tanto (es. su Drive) per non perderli se disinstalli l'app.</div>
+      <div class="row-btns">
+        <button class="btn" data-act="export">Esporta backup</button>
+        <button class="btn" data-act="import">Importa backup</button>
+      </div>
+      <input type="file" id="import-file" accept="application/json,.json" style="display:none">
+    </div>
+    <div class="hint">I valori degli alimenti generici sono medie indicative per 100 g (tabelle CREA/USDA). I prodotti scansionati provengono da Open Food Facts, database aperto compilato dagli utenti: in caso di dubbio confrontali con l'etichetta e correggili da "Alimenti".</div>`;
+}
+
+// ---------- Eventi della vista ----------
+function bindView() {
+  const view = $('#view');
+  const top = $('#topbar');
+  top.onclick = (ev) => {
+    const a = ev.target.closest('[data-act]');
+    if (!a) return;
+    if (a.dataset.act === 'prev') { ui.date = shiftKey(ui.date, -1); render(); }
+    if (a.dataset.act === 'next') { ui.date = shiftKey(ui.date, 1); render(); }
+    if (a.dataset.act === 'today') { ui.date = todayKey(); render(); }
+  };
+  view.onclick = async (ev) => {
+    const el = ev.target.closest('[data-act],[data-food],[data-editfood],[data-entry],[data-addmeal],[data-day]');
+    if (!el) return;
+    if (el.dataset.addmeal) { ui.meal = el.dataset.addmeal; ui.query = ''; ui.offResults = null; setTab('aggiungi'); return; }
+    if (el.dataset.day) { ui.date = el.dataset.day; render(); return; }
+    if (el.dataset.entry) { openEntrySheet(el.dataset.entry); return; }
+    if (el.dataset.food) { openQuantitySheet(resolveFoodKey(el.dataset.food)); return; }
+    if (el.dataset.editfood) { openFoodForm(findFood(el.dataset.editfood)); return; }
+    const act = el.dataset.act;
+    if (act === 'scan') handleScan();
+    if (act === 'newfood') openFoodForm({});
+    if (act === 'newfood-q') openFoodForm({ name: ui.query.trim() });
+    if (act === 'offsearch') runOffSearch();
+    if (act === 'kcal-from-macros') {
+      const p = num($('#t-p').value), f = num($('#t-f').value), c = num($('#t-c').value);
+      $('#t-kcal').value = r0(p * 4 + f * 9 + c * 4);
+      updateTargetInfo();
+    }
+    if (act === 'save-targets') {
+      data.targets = { kcal: num($('#t-kcal').value), p: num($('#t-p').value), f: num($('#t-f').value), c: num($('#t-c').value) };
+      await save(); toast('Obiettivi salvati'); render();
+    }
+    if (act === 'export') exportBackup();
+    if (act === 'import') $('#import-file').click();
+  };
+  const q = $('#q');
+  if (q) {
+    q.oninput = () => {
+      ui.query = q.value;
+      if (ui.offResults && ui.offResults.q !== ui.query.trim()) ui.offResults = null;
+      $('#results').innerHTML = resultsHTML();
+    };
+    q.onkeydown = (e) => { if (e.key === 'Enter') { q.blur(); if (ui.query.trim()) runOffSearchIfFew(); } };
+  }
+  ['#t-kcal', '#t-p', '#t-f', '#t-c'].forEach((s) => { const i = $(s); if (i) i.oninput = updateTargetInfo; });
+  const imp = $('#import-file');
+  if (imp) imp.onchange = () => importBackup(imp.files[0]);
+}
+
+function updateTargetInfo() {
+  const k = num($('#t-kcal').value), p = num($('#t-p').value), f = num($('#t-f').value), c = num($('#t-c').value);
+  const m = p * 4 + f * 9 + c * 4;
+  const pct = (g, x) => (k ? r0((g * x / k) * 100) : 0);
+  $('#t-info').innerHTML = `Dai macro risultano <b>${r0(m)} kcal</b> (P ${pct(p, 4)}% · G ${pct(f, 9)}% · C ${pct(c, 4)}%).` +
+    (Math.abs(m - k) > 50 ? `<br>Non coincide con il target di ${r0(k)} kcal.` : '');
+}
+
+function resolveFoodKey(key) {
+  if (key.startsWith('off:')) return JSON.parse(decodeURIComponent(key.slice(4)));
+  return findFood(key);
+}
+
+function runOffSearchIfFew() { if (searchLocal(ui.query).length < 3) runOffSearch(); }
+async function runOffSearch() {
+  const q = ui.query.trim();
+  if (!q) return;
+  ui.offLoading = true; $('#results').innerHTML = resultsHTML();
+  try {
+    const items = await offSearch(q);
+    ui.offResults = { q, items };
+  } catch (e) {
+    ui.offResults = { q, items: [], error: 'Ricerca online non riuscita. Controlla la connessione e riprova.' };
+  }
+  ui.offLoading = false;
+  if (ui.tab === 'aggiungi' && $('#results')) $('#results').innerHTML = resultsHTML();
+}
+
+// ---------- Pannelli (bottom sheet) ----------
+function openSheet(html, onBind) {
+  closeSheet();
+  const root = $('#sheet-root');
+  root.innerHTML = `<div class="backdrop"></div><div class="sheet" role="dialog"><div class="grab"></div>${html}</div>`;
+  root.querySelector('.backdrop').onclick = closeSheet;
+  ui.sheet = closeSheet;
+  onBind(root.querySelector('.sheet'));
+}
+function closeSheet() { $('#sheet-root').innerHTML = ''; ui.sheet = null; }
+
+function unitOptions(food) {
+  const opts = [['g', 1]];
+  for (const [label, g] of Object.entries(food.units || {})) {
+    if (label === 'ml') opts.push(['ml', 1]);
+    else opts.push([label, g]);
+  }
+  return opts;
+}
+
+function quantitySheetHTML(food, { qty, unit, meal, editing }) {
+  const opts = unitOptions(food);
+  return `<h2>${esc(food.name)}</h2>
+    <div class="subtitle">${food.brand ? esc(food.brand) + ' · ' : ''}per 100 g: ${r0(food.kcal)} kcal · P ${fmt1(food.p)} · G ${fmt1(food.f)} · C ${fmt1(food.c)}</div>
+    <div class="grid2">
+      <div class="field"><label>Quantità</label><input id="qty" type="number" inputmode="decimal" step="any" value="${qty}"></div>
+      <div class="field"><label>Unità</label><select id="unit">${opts.map(([l, g]) =>
+        `<option value="${esc(l)}" ${l === unit ? 'selected' : ''}>${esc(l === 'g' || l === 'ml' ? l : `${l} (${fmt1(g)} g)`)}</option>`).join('')}</select></div>
+    </div>
+    <div class="field"><label>Pasto</label><div class="chips" id="meals">${MEALS.map(([k, l]) =>
+      `<button class="chip ${k === meal ? 'on' : ''}" data-meal="${k}">${l}</button>`).join('')}</div></div>
+    <div class="totals" id="totals"></div>
+    <button class="btn primary block" id="confirm">${editing ? 'Salva modifiche' : 'Aggiungi al diario'}</button>
+    <div class="row-btns">
+      ${editing ? '<button class="btn danger" id="delete">Elimina</button>' : ''}
+      ${food.id && food.source !== 'base' ? '<button class="btn" id="editfood">Modifica alimento</button>' : ''}
+    </div>`;
+}
+
+function bindQuantitySheet(sheet, food, state, onConfirm) {
+  const opts = unitOptions(food);
+  const grams = () => num(sheet.querySelector('#qty').value) * (opts.find((o) => o[0] === sheet.querySelector('#unit').value) || ['g', 1])[1];
+  const upd = () => {
+    const m = macrosFor(food, grams());
+    sheet.querySelector('#totals').innerHTML = `<div><b>${r0(m.kcal)}</b><span>kcal</span></div><div><b class="dot-p">${fmt1(m.p)}</b><span>proteine</span></div>
+      <div><b class="dot-f">${fmt1(m.f)}</b><span>grassi</span></div><div><b class="dot-c">${fmt1(m.c)}</b><span>carbo</span></div>`;
+  };
+  sheet.querySelector('#qty').oninput = upd;
+  sheet.querySelector('#unit').onchange = () => {
+    const u = sheet.querySelector('#unit').value;
+    const q = sheet.querySelector('#qty');
+    if ((u === 'g' || u === 'ml') && num(q.value) < 5) q.value = 100;
+    else if (u !== 'g' && u !== 'ml' && num(q.value) >= 5) q.value = 1;
+    upd();
+  };
+  sheet.querySelector('#meals').onclick = (ev) => {
+    const b = ev.target.closest('[data-meal]'); if (!b) return;
+    state.meal = b.dataset.meal;
+    sheet.querySelectorAll('#meals .chip').forEach((c) => c.classList.toggle('on', c === b));
+  };
+  sheet.querySelector('#confirm').onclick = () => {
+    const g = grams();
+    if (!(g > 0)) { toast('Inserisci una quantità'); return; }
+    onConfirm({ grams: g, qty: num(sheet.querySelector('#qty').value), unit: sheet.querySelector('#unit').value, meal: state.meal });
+  };
+  const ef = sheet.querySelector('#editfood');
+  if (ef) ef.onclick = () => openFoodForm(food);
+  upd();
+}
+
+function openQuantitySheet(food) {
+  if (!food) return;
+  const opts = unitOptions(food);
+  // unità predefinita: la prima porzione "naturale" se esiste (es. cucchiaio, scatoletta, uovo)
+  const prefer = opts.find(([l]) => l !== 'g' && l !== 'ml');
+  const state = { meal: ui.meal || defaultMeal() };
+  const init = prefer ? { qty: 1, unit: prefer[0] } : { qty: 100, unit: opts.some((o) => o[0] === 'ml') ? 'ml' : 'g' };
+  openSheet(quantitySheetHTML(food, { ...init, meal: state.meal }), (sheet) =>
+    bindQuantitySheet(sheet, food, state, async ({ grams, qty, unit, meal }) => {
+      const f = food.source === 'off' ? adoptOffFood(food) : food;
+      const m = macrosFor(f, grams);
+      (data.log[ui.date] ||= []).push({ id: uid(), foodId: f.id, name: f.name, grams, qty, unit, meal, ...m });
+      touchRecent(f.id);
+      await save();
+      closeSheet();
+      toast(`Aggiunto: ${r0(m.kcal)} kcal`);
+      ui.meal = null; ui.query = ''; ui.offResults = null;
+      setTab('diario');
+    }));
+}
+
+function openEntrySheet(entryId) {
+  const list = data.log[ui.date] || [];
+  const e = list.find((x) => x.id === entryId);
+  if (!e) return;
+  // ricostruisce i valori per 100 g dalla voce salvata (funziona anche se l'alimento è stato eliminato)
+  const k = 100 / e.grams;
+  const src = findFood(e.foodId);
+  const food = { ...(src || {}), id: src ? src.id : null, name: e.name, kcal: e.kcal * k, p: e.p * k, f: e.f * k, c: e.c * k, units: (src && src.units) || {}, source: src ? src.source : 'base' };
+  const state = { meal: e.meal };
+  const unitOk = unitOptions(food).some((o) => o[0] === e.unit);
+  openSheet(quantitySheetHTML(food, { qty: unitOk ? e.qty : r1(e.grams), unit: unitOk ? e.unit : 'g', meal: e.meal, editing: true }), (sheet) => {
+    bindQuantitySheet(sheet, food, state, async ({ grams, qty, unit, meal }) => {
+      Object.assign(e, { grams, qty, unit, meal }, macrosFor(food, grams));
+      await save(); closeSheet(); render(); toast('Voce aggiornata');
+    });
+    sheet.querySelector('#delete').onclick = async () => {
+      data.log[ui.date] = list.filter((x) => x.id !== entryId);
+      await save(); closeSheet(); render(); toast('Voce eliminata');
+    };
+  });
+}
+
+function openFoodForm(food) {
+  const editing = !!food.id && food.source !== 'base';
+  const units = Object.entries(food.units || {}).filter(([l]) => l !== 'ml');
+  const u = units[0] || ['', ''];
+  const v = (x) => (x == null || x === '' ? '' : x);
+  openSheet(`<h2>${editing ? 'Modifica alimento' : 'Nuovo alimento'}</h2>
+    <div class="subtitle">Valori nutrizionali per 100 g (o 100 ml), come in etichetta.</div>
+    <div class="field"><label>Nome *</label><input id="ff-name" type="text" value="${esc(food.name || '')}" placeholder="es. Yogurt greco della mia marca"></div>
+    <div class="field"><label>Marca (facoltativa)</label><input id="ff-brand" type="text" value="${esc(food.brand || '')}"></div>
+    <div class="grid4">
+      <div class="field"><label>kcal *</label><input id="ff-kcal" type="number" inputmode="decimal" step="any" value="${v(food.kcal)}"></div>
+      <div class="field"><label class="dot-p">Prot. g</label><input id="ff-p" type="number" inputmode="decimal" step="any" value="${v(food.p)}"></div>
+      <div class="field"><label class="dot-f">Grassi g</label><input id="ff-f" type="number" inputmode="decimal" step="any" value="${v(food.f)}"></div>
+      <div class="field"><label class="dot-c">Carbo g</label><input id="ff-c" type="number" inputmode="decimal" step="any" value="${v(food.c)}"></div>
+    </div>
+    <div class="hint" style="margin-top:-4px">Lascia vuote le kcal per calcolarle dai macro.</div>
+    <div class="grid2">
+      <div class="field"><label>Porzione (facoltativa)</label><input id="ff-ulabel" type="text" placeholder="es. vasetto" value="${esc(u[0])}"></div>
+      <div class="field"><label>Grammi per porzione</label><input id="ff-ug" type="number" inputmode="decimal" step="any" value="${v(u[1])}"></div>
+    </div>
+    <div class="field"><label>Codice a barre (facoltativo)</label><input id="ff-barcode" type="text" inputmode="numeric" value="${esc(food.barcode || '')}"></div>
+    <button class="btn primary block" id="ff-save">${editing ? 'Salva' : 'Crea e aggiungi'}</button>
+    ${editing ? '<div class="row-btns"><button class="btn danger" id="ff-del">Elimina alimento</button></div>' : ''}`, (sheet) => {
+    sheet.querySelector('#ff-save').onclick = async () => {
+      const name = sheet.querySelector('#ff-name').value.trim();
+      const p = num(sheet.querySelector('#ff-p').value), f = num(sheet.querySelector('#ff-f').value), c = num(sheet.querySelector('#ff-c').value);
+      let kcal = sheet.querySelector('#ff-kcal').value.trim() === '' ? p * 4 + f * 9 + c * 4 : num(sheet.querySelector('#ff-kcal').value);
+      if (!name) { toast('Inserisci il nome'); return; }
+      if (!(kcal > 0) && !(p + f + c > 0)) { toast('Inserisci almeno le kcal o i macro'); return; }
+      const units = { ...(food.units || {}) };
+      // sostituisce la prima porzione con quella del form
+      if (u[0]) delete units[u[0]];
+      const ul = sheet.querySelector('#ff-ulabel').value.trim(), ug = num(sheet.querySelector('#ff-ug').value);
+      const newUnits = ul && ug > 0 ? { [ul]: ug, ...units } : units;
+      const rec = { name, brand: sheet.querySelector('#ff-brand').value.trim(), kcal: r1(kcal), p: r1(p), f: r1(f), c: r1(c),
+        units: newUnits, barcode: sheet.querySelector('#ff-barcode').value.trim(), source: editing ? food.source : 'custom' };
+      if (editing) {
+        Object.assign(data.custom.find((x) => x.id === food.id), rec);
+        await save(); closeSheet(); render(); toast('Alimento aggiornato');
+      } else {
+        const nf = { id: 'c' + uid(), ...rec };
+        data.custom.unshift(nf);
+        await save();
+        openQuantitySheet(nf);
+      }
+    };
+    const del = sheet.querySelector('#ff-del');
+    if (del) del.onclick = async () => {
+      if (!confirm(`Eliminare "${food.name}"? Le voci già nel diario restano.`)) return;
+      data.custom = data.custom.filter((x) => x.id !== food.id);
+      data.recent = data.recent.filter((x) => x !== food.id);
+      await save(); closeSheet(); render(); toast('Alimento eliminato');
+    };
+  });
+}
+
+// ---------- Backup ----------
+async function exportBackup() {
+  const json = JSON.stringify({ app: 'calorie', version: 1, exportedAt: new Date().toISOString(), data }, null, 1);
+  const name = `calorie-backup-${todayKey()}.json`;
+  if (NATIVE) {
+    try {
+      const r = await Filesystem.writeFile({ path: name, data: json, directory: Directory.Cache, encoding: Encoding.UTF8 });
+      await Share.share({ title: 'Backup Calorie', url: r.uri, dialogTitle: 'Salva o invia il backup' });
+    } catch (e) { if (!/cancel/i.test(String(e?.message))) toast('Esportazione non riuscita'); }
+  } else {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    a.download = name; a.click();
+  }
+}
+async function importBackup(file) {
+  if (!file) return;
+  try {
+    const j = JSON.parse(await file.text());
+    const d = j.data || j;
+    if (!d.log || !d.targets) throw new Error('formato');
+    if (!confirm('Sostituire i dati attuali con quelli del backup?')) return;
+    data = { targets: d.targets, custom: d.custom || [], log: d.log || {}, recent: d.recent || [] };
+    await save(); render(); toast('Backup importato');
+  } catch (e) { toast('File di backup non valido'); }
+}
+
+// ---------- Avvio ----------
+async function init() {
+  await load();
+  document.querySelectorAll('#tabbar button').forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.tab === 'aggiungi' && ui.tab !== 'aggiungi') ui.meal = null;
+      setTab(b.dataset.tab);
+    };
+  });
+  if (NATIVE) {
+    App.addListener('backButton', () => {
+      if (ui.sheet) closeSheet();
+      else if (ui.tab !== 'diario') setTab('diario');
+      else App.exitApp();
+    });
+    App.addListener('resume', () => { if (ui.tab === 'diario') render(); });
+  }
+  setTab('diario');
+}
+init();

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Calorie</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+  <main id="view"></main>
+  <nav class="tabbar" id="tabbar">
+    <button data-tab="diario"><span class="ico">◐</span><span>Diario</span></button>
+    <button data-tab="aggiungi"><span class="ico">＋</span><span>Aggiungi</span></button>
+    <button data-tab="alimenti"><span class="ico">☰</span><span>Alimenti</span></button>
+    <button data-tab="obiettivi"><span class="ico">◎</span><span>Obiettivi</span></button>
+  </nav>
+  <div id="sheet-root"></div>
+  <div id="toast" class="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
