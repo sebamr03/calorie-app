@@ -8,7 +8,7 @@ jobs:
     steps:
       - run: |
           F="code,product_name,product_name_it,brands,nutriments"
-          for q in "yogurt greco 0% esselunga" "yogurt greco esselunga" "yogurt greco 0%"; do
+          for q in "yogurt greco 0 esselunga" "yogurt greco 0" "yogurt greco 0 esselunga"; do
             e=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$q")
             echo "=== cgi search: $q"
             curl -s -m 40 -w "\nHTTP %{http_code} %{time_total}s\n" -A "TracciaCalorie/1.0" "https://it.openfoodfacts.org/cgi/search.pl?search_terms=$e&search_simple=1&action=process&json=1&page_size=10&fields=$F" | python3 -c "

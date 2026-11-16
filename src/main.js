@@ -131,7 +131,7 @@ function offToFood(p, code) {
   if (pq > 0 && pq !== sq && pq <= 2000) units['confezione intera'] = pq;
   return {
     name: (p.product_name_it || p.product_name || 'Prodotto senza nome').trim(),
-    brand: (p.brands || '').split(',')[0].trim(),
+    brand: (Array.isArray(p.brands) ? p.brands.join(',') : (p.brands || '')).split(',')[0].trim(),
     kcal: r1(kcal), p: r1(n.proteins_100g || 0), f: r1(n.fat_100g || 0), c: r1(n.carbohydrates_100g || 0),
     units, barcode: code || p.code || '', source: 'off',
   };
@@ -147,12 +147,46 @@ async function offByBarcode(code) {
   if (j.status !== 1 || !j.product) return { found: false };
   return { found: true, food: offToFood(j.product, code), name: j.product.product_name_it || j.product.product_name };
 }
+async function fetchJSON(url, tries = 2) {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': OFF_UA } });
+      if (res.ok) return await res.json();
+    } catch (e) { /* riprova */ }
+    if (i < tries - 1) await new Promise((r) => setTimeout(r, 700));
+  }
+  throw new Error('offline');
+}
+// Cerca su entrambi i motori di Open Food Facts (il vecchio a volte risponde 503,
+// il nuovo ordina peggio), unisce i risultati e li ordina per pertinenza.
 async function offSearch(q) {
-  const url = `https://it.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=25&fields=${OFF_FIELDS}`;
-  const res = await fetch(url, { headers: { 'User-Agent': OFF_UA } });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const j = await res.json();
-  return (j.products || []).map((p) => offToFood(p)).filter((f) => f && f.name && f.name !== 'Prodotto senza nome');
+  const clean = q.replace(/[%"'()]/g, ' ').replace(/\s+/g, ' ').trim();
+  const e = encodeURIComponent(clean);
+  const legacy = fetchJSON(`https://it.openfoodfacts.org/cgi/search.pl?search_terms=${e}&search_simple=1&action=process&json=1&page_size=40&fields=${OFF_FIELDS}`)
+    .then((j) => j.products || []);
+  const modern = fetchJSON(`https://search.openfoodfacts.org/search?q=${e}&langs=it&page_size=40&fields=${OFF_FIELDS}`)
+    .then((j) => j.hits || []);
+  const [a, b] = await Promise.allSettled([legacy, modern]);
+  if (a.status === 'rejected' && b.status === 'rejected') throw new Error('offline');
+  const seen = new Set();
+  const foods = [];
+  for (const p of [...(a.value || []), ...(b.value || [])]) {
+    const f = offToFood(p);
+    if (!f || !f.name || f.name === 'Prodotto senza nome') continue;
+    const key = f.barcode || norm(f.name + f.brand);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    foods.push(f);
+  }
+  const tokens = norm(q).replace(/%/g, ' ').split(/\s+/).filter(Boolean);
+  const score = (f) => {
+    const name = norm(f.name), all = name + ' ' + norm(f.brand);
+    let s = 0;
+    for (const t of tokens) { if (name.includes(t)) s += 2; else if (all.includes(t)) s += 1.5; }
+    if (/%/.test(q) && tokens.some((t) => /^\d+$/.test(t) && f.name.includes(t + '%'))) s += 1;
+    return s;
+  };
+  return foods.map((f, i) => [score(f), i, f]).sort((x, y) => y[0] - x[0] || x[1] - y[1]).map((x) => x[2]).slice(0, 30);
 }
 // Salva (o aggiorna) un prodotto OFF tra gli alimenti locali, così resta disponibile anche offline
 function adoptOffFood(food) {
