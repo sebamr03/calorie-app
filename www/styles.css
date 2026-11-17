@@ -108,7 +108,7 @@ main { padding: 4px 16px calc(var(--tabbar-h) + 24px + env(safe-area-inset-botto
 /* Add view */
 .searchbar { display: flex; gap: 8px; margin-bottom: 10px; }
 .searchbar input { flex: 1; min-width: 0; }
-input[type=text], input[type=number], input[type=search], select {
+input[type=text], input[type=number], input[type=search], input[type=date], select {
   width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); outline: none; }
 input:focus, select:focus { border-color: var(--accent); }
 .btn { padding: 12px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-weight: 600; white-space: nowrap; }
@@ -161,3 +161,16 @@ input:focus, select:focus { border-color: var(--accent); }
 .toast.show { opacity: 1; transform: translateX(-50%); }
 .spinner { text-align: center; color: var(--muted); padding: 16px; font-size: 14px; }
 .dot-p { color: var(--p); } .dot-f { color: var(--f); } .dot-c { color: var(--c); }
+
+.linkbtn { display: block; margin: 8px auto 0; border: 0; background: none; color: var(--muted); font-size: 13px; padding: 4px 8px; }
+.linkbtn.inline { display: inline; margin: 0; padding: 0; font-weight: 400; }
+.bmi-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.bmi-head b { font-size: 34px; line-height: 1; }
+.bmi-cat { color: #fff; font-size: 13px; font-weight: 650; padding: 4px 10px; border-radius: 99px; }
+.bmi-scale { position: relative; height: 14px; }
+.bmi-bar { height: 10px; margin-top: 2px; border-radius: 99px;
+  background: linear-gradient(90deg, #d64541 0%, #e8902a 8%, #3aa665 14%, #3aa665 39.6%, #e6c229 48%, #e8902a 60%, #d64541 80%, #d64541 100%); }
+.bmi-marker { position: absolute; top: -4px; width: 6px; height: 22px; margin-left: -3px; border-radius: 3px; background: var(--text); border: 2px solid var(--card); }
+.bmi-ticks { position: relative; height: 16px; margin-top: 4px; font-size: 11px; color: var(--muted); }
+.bmi-ticks span { position: absolute; transform: translateX(-50%); }
+.wchart text { font-size: 10px; fill: var(--muted); }

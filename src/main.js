@@ -22,6 +22,9 @@ let data = {
   custom: [],       // alimenti creati dall'utente o salvati da Open Food Facts
   log: {},          // { 'YYYY-MM-DD': [voci] }
   recent: [],       // id alimenti usati di recente
+  templates: [],    // pasti salvati (solita colazione…)
+  weights: {},      // { 'YYYY-MM-DD': kg }
+  height: null,     // cm
 };
 const ui = {
   tab: 'diario',
@@ -266,6 +269,7 @@ function render() {
   if (ui.tab === 'aggiungi' && ui.picking) { top.innerHTML = `<button class="iconbtn" data-act="recipe-return" aria-label="Torna alla ricetta">‹</button><h1>Ingrediente</h1>`; view.innerHTML = addHTML(); }
   else if (ui.tab === 'aggiungi') { top.innerHTML = `<h1>Aggiungi</h1>${ui.date !== todayKey() ? `<span class="badge">${esc(dateLabel(ui.date))}</span>` : ''}`; view.innerHTML = addHTML(); }
   if (ui.tab === 'alimenti') { top.innerHTML = '<h1>I miei alimenti</h1>'; view.innerHTML = foodsHTML(); }
+  if (ui.tab === 'peso') { top.innerHTML = '<h1>Peso</h1>'; view.innerHTML = weightHTML(); }
   if (ui.tab === 'obiettivi') { top.innerHTML = '<h1>Obiettivi</h1>'; view.innerHTML = targetsHTML(); }
   bindView();
 }
@@ -342,7 +346,9 @@ function diaryHTML() {
         <div class="meta">${esc(qtyLabel(e))} · <span class="dot-p">P ${fmt1(e.p)}</span> · <span class="dot-f">G ${fmt1(e.f)}</span> · <span class="dot-c">C ${fmt1(e.c)}</span></div></div>
         <div class="kcal">${r0(e.kcal)}</div></div>`;
     }
-    html += `<button class="addline" data-addmeal="${key}">+ Aggiungi a ${label.toLowerCase()}</button></div>`;
+    html += `<button class="addline" data-addmeal="${key}">+ Aggiungi a ${label.toLowerCase()}</button>`;
+    if (entries.length) html += `<button class="linkbtn" data-savetpl="${key}">☆ Salva come pasto tipo</button>`;
+    html += `</div>`;
   }
 
   html += weekHTML();
@@ -396,12 +402,16 @@ function addHTML() {
 function resultsHTML() {
   const q = ui.query.trim();
   let html = '';
+  const tpls = ui.picking ? [] : data.templates.filter((t) => !q || norm(t.name).includes(norm(q)));
+  const tplHTML = tpls.length ? `<div class="section-title">Pasti salvati</div><div class="list">${tpls.map(templateRowHTML).join('')}</div>` : '';
   if (!q) {
+    html += tplHTML;
     const rec = data.recent.map(findFood).filter(Boolean);
     if (rec.length) html += `<div class="section-title">Recenti</div><div class="list">${rec.map((f) => foodRowHTML(f)).join('')}</div>`;
     else html += `<div class="hint">Cerca un alimento per nome, scansiona il codice a barre di un prodotto oppure crea un alimento con i tuoi valori.</div>`;
     return html;
   }
+  html += tplHTML;
   const local = searchLocal(q);
   html += `<div class="section-title">Risultati</div>`;
   html += local.length ? `<div class="list">${local.map((f) => foodRowHTML(f)).join('')}</div>` : `<div class="hint">Nessun alimento trovato in locale.</div>`;
@@ -426,6 +436,9 @@ function foodsHTML() {
   html += `<div class="section-title">Ricette e meal prep</div>`;
   html += recipes.length ? `<div class="list">${recipes.map((f) => foodRowHTML(f, 'data-editfood')).join('')}</div>`
     : `<div class="hint">Crea una ricetta con gli ingredienti che usi e il numero di porzioni (es. 500 g di lenticchie divise in 5 vaschette): poi la aggiungi al diario come "1 porzione".</div>`;
+  html += `<div class="section-title">Pasti salvati</div>`;
+  html += data.templates.length ? `<div class="list">${data.templates.map(templateRowHTML).join('')}</div>`
+    : `<div class="hint">Nel diario, sotto un pasto, tocca "☆ Salva come pasto tipo" (es. la tua solita colazione): poi lo riaggiungi tutto con un tocco da "Aggiungi".</div>`;
   html += `<div class="section-title">Alimenti</div>`;
   if (!mine.length) return html + `<div class="hint">Qui trovi gli alimenti che crei e i prodotti scansionati (salvati automaticamente, così li ritrovi anche senza connessione). Tocca un alimento per modificarne i valori.</div>`;
   html += `<div class="hint">Tocca un alimento per modificarlo.</div>`;
@@ -478,8 +491,11 @@ function bindView() {
     if (a.dataset.act === 'recipe-return') { ui.picking = false; setTab('ricetta'); }
   };
   view.onclick = async (ev) => {
-    const el = ev.target.closest('[data-act],[data-food],[data-editfood],[data-entry],[data-addmeal],[data-day],[data-ing]');
+    const el = ev.target.closest('[data-range],[data-act],[data-food],[data-editfood],[data-entry],[data-addmeal],[data-day],[data-ing],[data-tpl],[data-savetpl],[data-w]');
     if (!el) return;
+    if (el.dataset.tpl) { openTemplateSheet(el.dataset.tpl, ui.tab === 'alimenti'); return; }
+    if (el.dataset.savetpl) { openSaveTemplateSheet(el.dataset.savetpl); return; }
+    if (el.dataset.w) { openWeightSheet(el.dataset.w); return; }
     if (el.dataset.addmeal) { ui.meal = el.dataset.addmeal; ui.query = ''; ui.offResults = null; setTab('aggiungi'); return; }
     if (el.dataset.day) { ui.date = el.dataset.day; render(); return; }
     if (el.dataset.entry) { openEntrySheet(el.dataset.entry); return; }
@@ -488,6 +504,10 @@ function bindView() {
     const act = el.dataset.act;
     if (act === 'scan') handleScan();
     if (act === 'newrecipe') openRecipe(null);
+    if (act === 'save-weight') saveWeightFromForm();
+    if (act === 'save-height') { const h = num($('#w-height').value); if (h < 100 || h > 250) { toast('Altezza in cm, es. 178'); return; } data.height = h; await save(); render(); }
+    if (act === 'edit-height') { data.height = null; render(); }
+    if (el.dataset.range) { ui.wRange = +el.dataset.range; render(); return; }
     if (act === 'add-ingredient') { ui.picking = true; ui.query = ''; ui.offResults = null; setTab('aggiungi'); }
     if (act === 'scan-ingredient') { ui.picking = true; ui.query = ''; ui.offResults = null; setTab('aggiungi'); handleScan(); }
     if (act === 'save-recipe') saveRecipe();
@@ -518,6 +538,8 @@ function bindView() {
     q.onkeydown = (e) => { if (e.key === 'Enter') { q.blur(); if (ui.query.trim()) runOffSearchIfFew(); } };
   }
   bindRecipeInputs();
+  const wd = $('#w-date');
+  if (wd) wd.onchange = () => { const v = data.weights[wd.value]; $('#w-kg').value = v != null ? v : ''; };
   ['#t-kcal', '#t-p', '#t-f', '#t-c'].forEach((s) => { const i = $(s); if (i) i.oninput = updateTargetInfo; });
   const imp = $('#import-file');
   if (imp) imp.onchange = () => importBackup(imp.files[0]);
@@ -857,6 +879,195 @@ function leaveRecipe() {
   setTab('alimenti');
 }
 
+
+// ---------- Pasti salvati ----------
+function templateTotals(t) {
+  return t.items.reduce((a, i) => ({ kcal: a.kcal + i.kcal, p: a.p + i.p, f: a.f + i.f, c: a.c + i.c }), { kcal: 0, p: 0, f: 0, c: 0 });
+}
+function templateRowHTML(t) {
+  const tot = templateTotals(t);
+  return `<button class="item" data-tpl="${t.id}">
+    <div class="main"><div class="name">${esc(t.name)}<span class="badge">pasto</span></div>
+    <div class="meta">${t.items.length} alimenti · P ${fmt1(tot.p)} · G ${fmt1(tot.f)} · C ${fmt1(tot.c)}</div></div>
+    <div class="kcal">${r0(tot.kcal)} kcal</div></button>`;
+}
+function openSaveTemplateSheet(meal) {
+  const entries = (data.log[ui.date] || []).filter((e) => e.meal === meal);
+  if (!entries.length) return;
+  const label = MEALS.find((m) => m[0] === meal)[1];
+  const tot = entries.reduce((a, e) => a + e.kcal, 0);
+  openSheet(`<h2>Salva come pasto tipo</h2>
+    <div class="subtitle">${entries.length} alimenti · ${r0(tot)} kcal. Lo ritrovi in "Aggiungi" e lo riaggiungi con un tocco.</div>
+    <div class="field"><label>Nome</label><input id="tpl-name" type="text" value="${esc(label === 'Spuntini' ? 'Spuntino tipo' : label + ' tipo')}"></div>
+    <div class="list">${entries.map((e) => `<div class="item"><div class="main"><div class="name">${esc(e.name)}</div><div class="meta">${esc(qtyLabel(e))}</div></div><div class="kcal">${r0(e.kcal)} kcal</div></div>`).join('')}</div>
+    <button class="btn primary block" id="tpl-save">Salva</button>`, (sheet) => {
+    sheet.querySelector('#tpl-save').onclick = async () => {
+      const name = sheet.querySelector('#tpl-name').value.trim();
+      if (!name) { toast('Dai un nome al pasto'); return; }
+      const items = entries.map(({ foodId, name, grams, qty, unit, kcal, p, f, c }) => ({ foodId, name, grams, qty, unit, kcal, p, f, c }));
+      data.templates.unshift({ id: 't' + uid(), name, meal, items });
+      await save(); closeSheet(); render(); toast('Pasto salvato');
+    };
+  });
+}
+function openTemplateSheet(id, manage) {
+  const t = data.templates.find((x) => x.id === id);
+  if (!t) return;
+  const tot = templateTotals(t);
+  const state = { meal: ui.meal || (manage ? t.meal : defaultMeal()) || t.meal };
+  openSheet(`<h2>${esc(t.name)}</h2>
+    <div class="subtitle">${t.items.length} alimenti</div>
+    ${manage ? `<div class="field"><label>Nome</label><input id="tpl-name" type="text" value="${esc(t.name)}"></div>` : ''}
+    <div class="list">${t.items.map((e) => `<div class="item"><div class="main"><div class="name">${esc(e.name)}</div><div class="meta">${esc(qtyLabel(e))}</div></div><div class="kcal">${r0(e.kcal)} kcal</div></div>`).join('')}</div>
+    <div class="totals"><div><b>${r0(tot.kcal)}</b><span>kcal</span></div><div><b class="dot-p">${fmt1(tot.p)}</b><span>proteine</span></div>
+      <div><b class="dot-f">${fmt1(tot.f)}</b><span>grassi</span></div><div><b class="dot-c">${fmt1(tot.c)}</b><span>carbo</span></div></div>
+    <div class="field"><label>Aggiungi a</label><div class="chips" id="meals">${MEALS.map(([k, l]) =>
+      `<button class="chip ${k === state.meal ? 'on' : ''}" data-meal="${k}">${l}</button>`).join('')}</div></div>
+    <button class="btn primary block" id="tpl-add">Aggiungi tutto al diario</button>
+    ${manage ? '<div class="row-btns"><button class="btn" id="tpl-rename">Salva nome</button><button class="btn danger" id="tpl-del">Elimina</button></div>' : ''}
+    <div class="hint">Per cambiare gli alimenti: aggiungilo al diario, modifica le voci e salvalo di nuovo come pasto tipo.</div>`, (sheet) => {
+    sheet.querySelector('#meals').onclick = (ev) => {
+      const b = ev.target.closest('[data-meal]'); if (!b) return;
+      state.meal = b.dataset.meal;
+      sheet.querySelectorAll('#meals .chip').forEach((c) => c.classList.toggle('on', c === b));
+    };
+    sheet.querySelector('#tpl-add').onclick = async () => {
+      const list = (data.log[ui.date] ||= []);
+      for (const i of t.items) { list.push({ ...i, id: uid(), meal: state.meal }); if (i.foodId) touchRecent(i.foodId); }
+      await save(); closeSheet();
+      toast(`Aggiunto: ${r0(tot.kcal)} kcal`);
+      ui.meal = null; ui.query = ''; ui.offResults = null;
+      setTab('diario');
+    };
+    const rn = sheet.querySelector('#tpl-rename');
+    if (rn) rn.onclick = async () => {
+      const n = sheet.querySelector('#tpl-name').value.trim(); if (!n) return;
+      t.name = n; await save(); closeSheet(); render(); toast('Nome aggiornato');
+    };
+    const del = sheet.querySelector('#tpl-del');
+    if (del) del.onclick = async () => {
+      if (!confirm(`Eliminare "${t.name}"? Le voci già nel diario restano.`)) return;
+      data.templates = data.templates.filter((x) => x.id !== t.id);
+      await save(); closeSheet(); render(); toast('Pasto eliminato');
+    };
+  });
+}
+
+// ---------- Peso e BMI ----------
+const BMI_MIN = 15, BMI_MAX = 40;
+const bmiPos = (b) => Math.max(0, Math.min(100, ((b - BMI_MIN) / (BMI_MAX - BMI_MIN)) * 100));
+function bmiCategory(b) {
+  if (b < 16) return ['Sottopeso grave', '#d64541'];
+  if (b < 18.5) return ['Sottopeso', '#e8902a'];
+  if (b < 25) return ['Normopeso', '#3aa665'];
+  if (b < 30) return ['Sovrappeso', '#e8902a'];
+  return ['Obesità', '#d64541'];
+}
+function weightEntries() {
+  return Object.entries(data.weights).map(([d, kg]) => [d, +kg]).sort((a, b) => a[0].localeCompare(b[0]));
+}
+function latestWeight() { const e = weightEntries(); return e.length ? e[e.length - 1] : null; }
+
+function bmiCardHTML() {
+  if (!data.height) {
+    return `<div class="card"><h2>BMI</h2>
+      <div class="field"><label>La tua altezza (cm)</label><input id="w-height" type="number" inputmode="numeric" placeholder="es. 178"></div>
+      <button class="btn block" data-act="save-height">Salva altezza</button></div>`;
+  }
+  const lw = latestWeight();
+  if (!lw) return `<div class="card"><h2>BMI <span class="sub">altezza ${r0(data.height)} cm</span></h2><div class="empty">Inserisci il peso per calcolarlo.</div></div>`;
+  const h = data.height / 100;
+  const bmi = lw[1] / (h * h);
+  const [cat, col] = bmiCategory(bmi);
+  const ticks = [18.5, 25, 30];
+  const range = [18.5 * h * h, 24.9 * h * h];
+  return `<div class="card"><h2>BMI <button class="linkbtn inline" data-act="edit-height">altezza ${r0(data.height)} cm ✎</button></h2>
+    <div class="bmi-head"><b style="color:${col}">${fmt1(bmi)}</b><span class="bmi-cat" style="background:${col}">${cat}</span></div>
+    <div class="bmi-scale"><div class="bmi-bar"></div><i class="bmi-marker" style="left:${bmiPos(bmi)}%"></i></div>
+    <div class="bmi-ticks">${ticks.map((t) => `<span style="left:${bmiPos(t)}%">${String(t).replace('.', ',')}</span>`).join('')}</div>
+    <div class="hint" style="margin:14px 0 0">Per la tua altezza il normopeso (BMI 18,5–24,9) va da ${fmt1(range[0])} a ${fmt1(range[1])} kg. Il BMI non distingue muscoli e grasso: se ti alleni può risultare più alto anche se sei in forma.</div>
+  </div>`;
+}
+
+function weightChartHTML() {
+  const days = ui.wRange || 30;
+  const from = shiftKey(todayKey(), -days + 1);
+  const all = weightEntries();
+  const pts = all.filter(([d]) => d >= from);
+  const chips = [[30, '30 g'], [90, '3 mesi'], [365, '1 anno']].map(([v, l]) => `<button class="chip ${v === days ? 'on' : ''}" data-range="${v}">${l}</button>`).join('');
+  if (pts.length < 2) return `<div class="card"><h2>Andamento</h2><div class="chips" style="margin-bottom:10px">${chips}</div><div class="empty">Servono almeno due misurazioni in questo periodo.</div></div>`;
+  // media mobile su 7 giorni (calendario)
+  const avg = pts.map(([d]) => {
+    const lo = shiftKey(d, -6);
+    const win = all.filter(([x]) => x >= lo && x <= d).map((x) => x[1]);
+    return win.reduce((a, b) => a + b, 0) / win.length;
+  });
+  const W = 340, H = 150, padL = 34, padR = 8, padT = 10, padB = 22;
+  const t0 = parseKey(from).getTime(), t1 = parseKey(todayKey()).getTime();
+  const vals = pts.map((p) => p[1]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  lo -= (hi - lo) * 0.1; hi += (hi - lo) * 0.1;
+  const x = (d) => padL + ((parseKey(d).getTime() - t0) / Math.max(1, t1 - t0)) * (W - padL - padR);
+  const y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (H - padT - padB);
+  const grid = [0, 0.5, 1].map((f) => { const v = lo + (hi - lo) * f; return `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${padL - 4}" y="${y(v) + 4}" text-anchor="end">${fmt1(v)}</text>`; }).join('');
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(avg[i]).toFixed(1)}`).join(' ');
+  const dots = pts.map((p) => `<circle cx="${x(p[0]).toFixed(1)}" cy="${y(p[1]).toFixed(1)}" r="2.6" fill="var(--muted)" opacity=".55"/>`).join('');
+  const fmtD = (k) => parseKey(k).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' });
+  const delta = avg[avg.length - 1] - avg[0];
+  return `<div class="card"><h2>Andamento <span class="sub">${delta >= 0 ? '+' : ''}${fmt1(delta)} kg (media 7 gg)</span></h2>
+    <div class="chips" style="margin-bottom:10px">${chips}</div>
+    <svg class="wchart" viewBox="0 0 ${W} ${H}" width="100%">
+      ${grid}${dots}
+      <path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+      <text x="${padL}" y="${H - 4}">${fmtD(from)}</text><text x="${W - padR}" y="${H - 4}" text-anchor="end">oggi</text>
+    </svg>
+    <div class="hint" style="margin:6px 0 0">Punti: pesate · linea: media degli ultimi 7 giorni</div></div>`;
+}
+
+function weightHTML() {
+  const today = todayKey();
+  const cur = data.weights[today];
+  const list = weightEntries().reverse().slice(0, 30);
+  return `<div class="card"><h2>Pesata</h2>
+      <div class="grid2">
+        <div class="field"><label>Data</label><input id="w-date" type="date" value="${today}" max="${today}"></div>
+        <div class="field"><label>Peso (kg)</label><input id="w-kg" type="number" inputmode="decimal" step="0.1" placeholder="es. 72,4" value="${cur != null ? cur : ''}"></div>
+      </div>
+      <button class="btn primary block" data-act="save-weight">Salva peso</button>
+    </div>
+    ${bmiCardHTML()}
+    ${weightChartHTML()}
+    ${list.length ? `<div class="section-title">Storico</div><div class="list">${list.map(([d, kg], i) => {
+      const prev = list[i + 1];
+      const diff = prev ? kg - prev[1] : null;
+      return `<button class="item" data-w="${d}"><div class="main"><div class="name">${fmt1(kg)} kg</div>
+        <div class="meta">${esc(parseKey(d).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</div></div>
+        <div class="kcal">${diff == null ? '' : (diff >= 0 ? '+' : '') + fmt1(diff)}</div></button>`;
+    }).join('')}</div>` : ''}`;
+}
+async function saveWeightFromForm() {
+  const d = $('#w-date').value || todayKey();
+  const kg = num($('#w-kg').value);
+  if (!(kg > 20 && kg < 400)) { toast('Inserisci il peso in kg'); return; }
+  data.weights[d] = r1(kg);
+  await save(); render(); toast('Peso salvato');
+}
+function openWeightSheet(d) {
+  const kg = data.weights[d];
+  openSheet(`<h2>${esc(parseKey(d).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>
+    <div class="field"><label>Peso (kg)</label><input id="ws-kg" type="number" inputmode="decimal" step="0.1" value="${kg}"></div>
+    <button class="btn primary block" id="ws-save">Salva</button>
+    <div class="row-btns"><button class="btn danger" id="ws-del">Elimina</button></div>`, (sheet) => {
+    sheet.querySelector('#ws-save').onclick = async () => {
+      const v = num(sheet.querySelector('#ws-kg').value);
+      if (!(v > 20 && v < 400)) { toast('Inserisci il peso in kg'); return; }
+      data.weights[d] = r1(v); await save(); closeSheet(); render();
+    };
+    sheet.querySelector('#ws-del').onclick = async () => { delete data.weights[d]; await save(); closeSheet(); render(); toast('Pesata eliminata'); };
+  });
+}
+
 // ---------- Backup ----------
 async function exportBackup() {
   const json = JSON.stringify({ app: 'calorie', version: 1, exportedAt: new Date().toISOString(), data }, null, 1);
@@ -879,7 +1090,8 @@ async function importBackup(file) {
     const d = j.data || j;
     if (!d.log || !d.targets) throw new Error('formato');
     if (!confirm('Sostituire i dati attuali con quelli del backup?')) return;
-    data = { targets: d.targets, custom: d.custom || [], log: d.log || {}, recent: d.recent || [] };
+    data = { targets: d.targets, custom: d.custom || [], log: d.log || {}, recent: d.recent || [],
+      templates: d.templates || [], weights: d.weights || {}, height: d.height || null };
     await save(); render(); toast('Backup importato');
   } catch (e) { toast('File di backup non valido'); }
 }
