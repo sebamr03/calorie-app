@@ -295,17 +295,16 @@ function ringSVG(frac, over) {
   const R = 50, C = 2 * Math.PI * R, v = Math.max(0, Math.min(1, frac));
   return `<svg width="116" height="116" viewBox="0 0 116 116">
     <circle cx="58" cy="58" r="${R}" fill="none" stroke="var(--line)" stroke-width="11"/>
-    ${v > 0 ? `<circle cx="58" cy="58" r="${R}" fill="none" stroke="${over ? 'var(--over)' : 'var(--accent)'}" stroke-width="11"
+    ${v > 0 ? `<circle cx="58" cy="58" r="${R}" fill="none" stroke="var(--accent)" stroke-width="11"
       stroke-linecap="round" stroke-dasharray="${C * v} ${C}"/>` : ''}
   </svg>`;
 }
 
 function macroBar(label, val, target, color) {
-  const over = target > 0 && val > target * 1.05;
-  const pct = target > 0 ? Math.min(100, (val / target) * 100) : 0;
+  const pct = target > 0 ? Math.min(100, (val / target) * 100) : 0; // la barra si ferma al 100%
   return `<div class="macro">
-    <div class="row"><b style="color:${color}">${label}</b><span class="${over ? 'over' : ''}">${fmt1(val)} / ${r0(target)} g</span></div>
-    <div class="bar"><i style="width:${pct}%;background:${over ? 'var(--over)' : color}"></i></div>
+    <div class="row"><b style="color:${color}">${label}</b><span>${fmt1(val)} / ${r0(target)} g</span></div>
+    <div class="bar"><i style="width:${pct}%;background:${color}"></i></div>
   </div>`;
 }
 
@@ -317,7 +316,7 @@ function diaryHTML() {
   let html = `<div class="card">
     <div class="summary">
       <div class="ring">${ringSVG(T.kcal ? t.kcal / T.kcal : 0, over)}
-        <div class="center"><div class="big ${over ? 'over' : ''}">${r0(Math.abs(rem))}</div><div class="small">${over ? 'kcal in eccesso' : 'kcal rimanenti'}</div></div>
+        <div class="center"><div class="big">${over ? '+' : ''}${r0(Math.abs(rem))}</div><div class="small">${over ? 'kcal in più' : 'kcal rimanenti'}</div></div>
       </div>
       <div class="macros">
         ${macroBar('Proteine', t.p, T.p, 'var(--p)')}
@@ -328,7 +327,7 @@ function diaryHTML() {
     <div class="kpis">
       <div><b>${r0(T.kcal)}</b>Obiettivo</div>
       <div><b>${r0(t.kcal)}</b>Assunte</div>
-      <div><b class="${over ? 'over' : ''}">${over ? '+' : ''}${r0(-rem)}</b>Differenza</div>
+      <div><b>${over ? '+' : ''}${r0(-rem)}</b>Differenza</div>
     </div>
   </div>`;
 
@@ -362,7 +361,7 @@ function weekHTML() {
     <div class="week">
       <div class="target" style="bottom:${(T / max) * 72 + 18}px"></div>
       ${days.map((k, i) => `<div class="col ${k === ui.date ? 'sel' : ''}" data-day="${k}">
-        <i class="${vals[i] > T * 1.05 ? 'over' : ''}" style="height:${(vals[i] / max) * 72}px"></i>
+        <i style="height:${(vals[i] / max) * 72}px"></i>
         <span>${parseKey(k).toLocaleDateString('it-IT', { weekday: 'narrow' })}</span></div>`).join('')}
     </div></div>`;
 }
