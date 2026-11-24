@@ -3,10 +3,8 @@ package dev.segmenti.launcher
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -14,50 +12,59 @@ import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.TextView
 
-/** Scelta delle app da mostrare in home: tocca per accendere/spegnere, poi OK. */
+/**
+ * Scelta delle app: tocca per selezionare, poi OK.
+ * EXTRA_FOLDER = -1 per la home, altrimenti l'indice della cartella.
+ */
 class PickerActivity : Activity() {
 
-    private class Item(val pkg: String, val activity: String, val label: String, var checked: Boolean) {
+    companion object {
+        const val EXTRA_FOLDER = "folder"
+    }
+
+    private class Pick(val pkg: String, val activity: String, val label: String, var checked: Boolean) {
         val key: String get() = "$pkg/$activity"
     }
 
-    private val items = mutableListOf<Item>()
+    private val picks = mutableListOf<Pick>()
     private var on = 0
     private var dim = 0
-    private lateinit var seg14: Typeface
+    private var folder = -1
     private lateinit var adapter: BaseAdapter
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        seg14 = Segment.seg14(this)
         on = AppStore.color(this)
-        dim = Segment.withAlpha(on, 0x55)
+        dim = Segment.withAlpha(on, 0x66)
 
-        val current = AppStore.load(this).map { it.key }.toSet()
+        val all = AppStore.load(this)
+        folder = intent.getIntExtra(EXTRA_FOLDER, -1)
+        val target = all.getOrNull(folder) as? FolderItem
+        if (target == null) folder = -1
+        val current = (target?.apps ?: all.filterIsInstance<AppItem>().map { it.app }).map { it.key }.toSet()
+
         val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         @Suppress("DEPRECATION")
         val found = packageManager.queryIntentActivities(query, 0)
         found.filter { it.activityInfo.packageName != packageName }
-            .map { Item(it.activityInfo.packageName, it.activityInfo.name, it.loadLabel(packageManager).toString(), false) }
+            .map { Pick(it.activityInfo.packageName, it.activityInfo.name, it.loadLabel(packageManager).toString(), false) }
             .distinctBy { it.key }
             .sortedBy { it.label.lowercase() }
-            .forEach { item ->
-                item.checked = item.key in current
-                items.add(item)
+            .forEach { p ->
+                p.checked = p.key in current
+                picks.add(p)
             }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            setPadding(dp(24), dp(20), dp(24), dp(16))
+            setPadding(dp(24), dp(24), dp(24), dp(16))
         }
 
-        val header = SegLabel(this, seg14, 22f, on, Segment.ghostOf(on))
-        val h = Segment.clean("SCEGLI APP")
-        header.set(h, Segment.ghost14(h.length))
-        header.setPadding(0, 0, 0, dp(18))
+        val header = SegView(this, 16f, on)
+        header.text = target?.name ?: "SCEGLI APP"
+        header.setPadding(0, 0, 0, dp(20))
         root.addView(header)
 
         val list = ListView(this).apply {
@@ -68,50 +75,60 @@ class PickerActivity : Activity() {
             isVerticalScrollBarEnabled = false
         }
         adapter = object : BaseAdapter() {
-            override fun getCount(): Int = items.size
-            override fun getItem(position: Int): Any = items[position]
+            override fun getCount(): Int = picks.size
+            override fun getItem(position: Int): Any = picks[position]
             override fun getItemId(position: Int): Long = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                val tv = (convertView as? TextView) ?: TextView(this@PickerActivity).apply {
-                    typeface = seg14
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                    setSingleLine(true)
-                    includeFontPadding = false
-                    setPadding(0, dp(12), 0, dp(12))
+                val v = (convertView as? SegView) ?: SegView(this@PickerActivity, 14f, on).apply {
+                    setPadding(0, dp(13), 0, dp(13))
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 }
-                val item = items[position]
-                tv.text = (if (item.checked) "*!" else "-!") + Segment.clean(item.label).take(16)
-                tv.setTextColor(if (item.checked) on else dim)
-                return tv
+                val p = picks[position]
+                v.text = (if (p.checked) "+ " else "  ") + Segment.clean(p.label).take(18)
+                v.color = if (p.checked) on else dim
+                return v
             }
         }
         list.adapter = adapter
         list.setOnItemClickListener { _, view, pos, _ ->
-            items[pos].checked = !items[pos].checked
+            picks[pos].checked = !picks[pos].checked
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             adapter.notifyDataSetChanged()
         }
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val ok = SegLabel(this, seg14, 28f, on, Segment.ghostOf(on), Gravity.END)
-        ok.set("OK", "~~")
-        ok.setPadding(0, dp(16), 0, dp(8))
+        val okRow = LinearLayout(this).apply { gravity = Gravity.END }
+        val ok = SegView(this, 22f, on)
+        ok.text = "OK"
+        ok.setPadding(dp(24), dp(18), 0, dp(8))
         ok.setOnClickListener { saveAndClose() }
-        root.addView(ok, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        okRow.addView(ok)
+        root.addView(okRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         setContentView(root)
     }
 
     /** Tiene ordine e nomi personalizzati delle app già presenti; aggiunge in fondo le nuove. */
     private fun saveAndClose() {
-        val old = AppStore.load(this)
-        val checked = items.filter { it.checked }
+        val all = AppStore.load(this)
+        val checked = picks.filter { it.checked }
         val checkedKeys = checked.map { it.key }.toSet()
-        val kept = old.filter { it.key in checkedKeys }
-        val keptKeys = kept.map { it.key }.toSet()
-        val added = checked.filter { it.key !in keptKeys }
+        fun newOnes(existing: Set<String>) = checked.filter { it.key !in existing }
             .map { Entry(it.pkg, it.activity, it.label.take(AppStore.MAX_LABEL)) }
-        AppStore.save(this, kept + added)
+
+        val target = all.getOrNull(folder) as? FolderItem
+        val result: List<Item> = if (target != null) {
+            val kept = target.apps.filter { it.key in checkedKeys }
+            val added = newOnes(kept.map { it.key }.toSet())
+            target.apps.clear()
+            target.apps.addAll(kept + added)
+            all
+        } else {
+            val kept = all.filter { it !is AppItem || it.app.key in checkedKeys }
+            val keptKeys = kept.filterIsInstance<AppItem>().map { it.app.key }.toSet()
+            kept + newOnes(keptKeys).map { AppItem(it) }
+        }
+        AppStore.save(this, result)
         finish()
     }
 }

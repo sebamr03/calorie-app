@@ -1,22 +1,29 @@
 package dev.segmenti.launcher
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.WallpaperManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Typeface
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.telephony.SignalStrength
 import android.telephony.TelephonyCallback
+import android.telephony.TelephonyDisplayInfo
 import android.telephony.TelephonyManager
 import android.text.InputFilter
 import android.view.GestureDetector
@@ -43,22 +50,29 @@ import kotlin.math.max
 
 class MainActivity : Activity() {
 
-    private lateinit var seg7: Typeface
-    private lateinit var seg14: Typeface
     private var on = 0
-    private var off = 0
 
-    private lateinit var timeLabel: SegLabel
-    private lateinit var dateLabel: SegLabel
-    private lateinit var batteryLabel: SegLabel
+    private lateinit var timeView: SegView
+    private lateinit var dateView: SegView
+    private lateinit var ringerView: SegView
+    private lateinit var wifiView: SegView
+    private lateinit var netView: SegView
+    private lateinit var batteryText: SegView
     private lateinit var batteryView: BatteryView
     private lateinit var signalView: SignalView
     private lateinit var listBox: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var gestures: GestureDetector
 
-    private var telephonyCallback: TelephonyCallback? = null
-    private var entries = mutableListOf<Entry>()
+    private var signalCallback: TelephonyCallback? = null
+    private var displayCallback: TelephonyCallback? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    private var items = mutableListOf<Item>()
+    /** Indice della cartella aperta, -1 = home. */
+    private var openFolder = -1
+    /** Tipo di rete (5G, 4G...) — mostrato quando non sei in modalità aereo. */
+    private var netType = ""
 
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.ITALIAN)
     private val dateFormat = SimpleDateFormat("EEE dd MMM", Locale.ITALIAN)
@@ -69,13 +83,16 @@ class MainActivity : Activity() {
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = updateBattery(intent)
     }
+    private val modeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            updateRinger()
+            updateAirplane()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        seg7 = Segment.seg7(this)
-        seg14 = Segment.seg14(this)
         on = AppStore.color(this)
-        off = Segment.ghostOf(on)
         setContentView(buildUi())
 
         gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
@@ -90,42 +107,60 @@ class MainActivity : Activity() {
                 return false
             }
         })
+
+        // Serve solo per sapere se sei in 4G/5G: lo chiediamo una volta.
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED &&
+            !AppStore.flag(this, "asked_phone")
+        ) {
+            AppStore.setFlag(this, "asked_phone")
+            requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), 1)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        stopTelephony()
+        startTelephony()
     }
 
     // ---------- UI ----------
+
+    private fun seg(h: Float) = SegView(this, h, on)
 
     private fun buildUi(): View {
         val pad = dp(24)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            setPadding(pad, dp(14), pad, dp(16))
+            setPadding(pad, dp(16), pad, dp(16))
         }
 
-        // Riga di stato: segnale + batteria in alto a destra
+        // Barra di stato: suoneria, wifi, rete, segnale, batteria
         val status = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        signalView = SignalView(this, on, off)
-        status.addView(signalView, LinearLayout.LayoutParams(dp(24), dp(16)).apply { marginEnd = dp(16) })
-        batteryView = BatteryView(this, on, off)
-        status.addView(batteryView, LinearLayout.LayoutParams(dp(32), dp(16)).apply { marginEnd = dp(8) })
-        batteryLabel = SegLabel(this, seg7, 15f, on, off, Gravity.END)
-        status.addView(batteryLabel, LinearLayout.LayoutParams(WRAP, WRAP))
+        fun gapAfter(v: View, w: Int, h: Int, gap: Int = 12) =
+            status.addView(v, LinearLayout.LayoutParams(w, h).apply { marginEnd = dp(gap) })
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        ringerView = seg(11f); gapAfter(ringerView, wrap, wrap, 14)
+        wifiView = seg(11f); gapAfter(wifiView, wrap, wrap)
+        netView = seg(11f); gapAfter(netView, wrap, wrap, 7)
+        signalView = SignalView(this, on); gapAfter(signalView, dp(22), dp(14), 16)
+        batteryView = BatteryView(this, on); gapAfter(batteryView, dp(30), dp(15), 7)
+        batteryText = seg(11f); status.addView(batteryText, LinearLayout.LayoutParams(wrap, wrap))
         root.addView(status, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        // Ora grande: tocco -> app Orologio
-        timeLabel = SegLabel(this, seg7, 76f, on, off)
-        timeLabel.setPadding(0, dp(30), 0, 0)
-        timeLabel.setOnClickListener { tap(it); openClock() }
-        root.addView(timeLabel, LinearLayout.LayoutParams(WRAP, WRAP))
+        // Ora grande: tocco -> Orologio
+        timeView = seg(64f)
+        timeView.setPadding(0, dp(34), 0, 0)
+        timeView.setOnClickListener { tap(it); openClock() }
+        root.addView(timeView, LinearLayout.LayoutParams(WRAP, WRAP))
 
-        dateLabel = SegLabel(this, seg14, 17f, on, off)
-        dateLabel.setPadding(0, dp(14), 0, 0)
-        root.addView(dateLabel, LinearLayout.LayoutParams(WRAP, WRAP))
+        dateView = seg(13f)
+        dateView.setPadding(0, dp(16), 0, 0)
+        root.addView(dateView, LinearLayout.LayoutParams(WRAP, WRAP))
 
-        // Lista app
         scroll = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -133,39 +168,59 @@ class MainActivity : Activity() {
         }
         listBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(44), 0, dp(24))
+            setPadding(0, dp(40), 0, dp(24))
         }
         scroll.addView(listBox, FrameLayout.LayoutParams(MATCH, WRAP))
         root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-        // Pressione lunga sullo sfondo -> menu
-        val menu = View.OnLongClickListener { showMenu(); true }
+        val menu = View.OnLongClickListener {
+            if (openFolder >= 0) folderMenu() else showMenu()
+            true
+        }
         root.setOnLongClickListener(menu)
         listBox.setOnLongClickListener(menu)
         return root
     }
 
+    private fun addRow(label: String, onClick: () -> Unit, onLong: (() -> Unit)? = null, bottomExtra: Int = 0) {
+        val row = seg(22f)
+        row.text = label
+        row.setPadding(0, dp(14), 0, dp(14 + bottomExtra))
+        row.setOnClickListener { tap(it); onClick() }
+        if (onLong != null) row.setOnLongClickListener { onLong(); true }
+        listBox.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
     private fun renderList() {
         listBox.removeAllViews()
-        entries = AppStore.load(this)
-        if (entries.isEmpty()) {
-            val hint = SegLabel(this, seg14, 26f, on, off)
-            val t = Segment.clean("+ AGGIUNGI")
-            hint.set(t, Segment.ghost14(t.length))
-            hint.setPadding(0, dp(14), 0, dp(14))
-            hint.setOnClickListener { tap(it); openPicker() }
-            listBox.addView(hint, LinearLayout.LayoutParams(MATCH, WRAP))
+        items = AppStore.load(this)
+        if (items.getOrNull(openFolder) !is FolderItem) openFolder = -1
+        val f = items.getOrNull(openFolder) as? FolderItem
+        if (f != null) {
+            addRow("< " + f.name, { closeFolder() }, { folderMenu() }, bottomExtra = 10)
+            if (f.apps.isEmpty()) addRow("+ AGGIUNGI", { openPicker(openFolder) })
+            f.apps.forEachIndexed { j, e -> addRow(e.label, { launch(e) }, { editFolderApp(j) }) }
             return
         }
-        entries.forEachIndexed { i, e ->
-            val row = SegLabel(this, seg14, 28f, on, off)
-            val t = Segment.clean(e.label)
-            row.set(t, Segment.ghost14(t.length))
-            row.setPadding(0, dp(15), 0, dp(15))
-            row.setOnClickListener { tap(it); launch(e) }
-            row.setOnLongClickListener { editEntry(i); true }
-            listBox.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+        if (items.isEmpty()) addRow("+ AGGIUNGI", { openPicker(-1) })
+        items.forEachIndexed { i, it ->
+            when (it) {
+                is AppItem -> addRow(it.app.label, { launch(it.app) }, { editHomeApp(i) })
+                is FolderItem -> addRow(it.name + " >", { openFolder(i) }, { editFolder(i) })
+            }
         }
+    }
+
+    private fun openFolder(i: Int) {
+        openFolder = i
+        renderList()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun closeFolder() {
+        openFolder = -1
+        renderList()
+        scroll.scrollTo(0, 0)
     }
 
     private fun tap(v: View) {
@@ -186,15 +241,25 @@ class MainActivity : Activity() {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         })
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { updateBattery(it) }
-        startSignal()
+        registerReceiver(modeReceiver, IntentFilter().apply {
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+        })
+        updateRinger()
+        startTelephony()
+        startWifi()
+        updateAirplane()
         renderList()
     }
 
     override fun onPause() {
         super.onPause()
-        try { unregisterReceiver(tickReceiver) } catch (e: Exception) {}
-        try { unregisterReceiver(batteryReceiver) } catch (e: Exception) {}
-        stopSignal()
+        for (r in listOf(tickReceiver, batteryReceiver, modeReceiver)) {
+            try { unregisterReceiver(r) } catch (e: Exception) {}
+        }
+        stopTelephony()
+        stopWifi()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -204,12 +269,14 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // Tasto Home premuto mentre siamo già qui: chiude la cartella e torna su.
+        if (openFolder >= 0) closeFolder()
         scroll.smoothScrollTo(0, 0)
     }
 
-    @Deprecated("Launcher: il tasto indietro non fa nulla")
+    @Deprecated("Launcher: indietro chiude solo la cartella aperta")
     override fun onBackPressed() {
-        // Siamo la home: niente da chiudere.
+        if (openFolder >= 0) closeFolder()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -217,7 +284,6 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    /** Nasconde la barra di stato di sistema: ora, segnale e batteria li disegniamo noi. */
     private fun immersive() {
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
@@ -229,13 +295,16 @@ class MainActivity : Activity() {
 
     // ---------- Stato ----------
 
+    private fun show(v: View, visible: Boolean) {
+        v.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
     private fun updateClock() {
         val now = Date()
         timeFormat.timeZone = TimeZone.getDefault()
         dateFormat.timeZone = TimeZone.getDefault()
-        timeLabel.set(timeFormat.format(now), "88:88")
-        val d = Segment.clean(dateFormat.format(now).replace(".", ""))
-        dateLabel.set(d, Segment.ghost14(d.length))
+        timeView.text = timeFormat.format(now)
+        dateView.text = dateFormat.format(now).replace(".", "")
     }
 
     private fun updateBattery(intent: Intent) {
@@ -245,28 +314,108 @@ class MainActivity : Activity() {
         val pct = level * 100 / max(scale, 1)
         val st = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
         val charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
-        batteryView.set(pct, charging)
-        batteryLabel.set(pct.toString().padStart(3, '!'), "888")
+        batteryView.set(pct)
+        batteryText.text = (if (charging) "+" else "") + pct
     }
 
-    private fun startSignal() {
+    /** DND = Non disturbare, VIB = vibrazione, MUTO = silenzioso, niente = suoneria normale. */
+    private fun updateRinger() {
+        val nm = getSystemService(NotificationManager::class.java)
+        val am = getSystemService(AudioManager::class.java)
+        val dnd = nm != null && nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
+        val label = when {
+            dnd -> "DND"
+            am?.ringerMode == AudioManager.RINGER_MODE_VIBRATE -> "VIB"
+            am?.ringerMode == AudioManager.RINGER_MODE_SILENT -> "MUTO"
+            else -> ""
+        }
+        ringerView.text = label
+        show(ringerView, label.isNotEmpty())
+    }
+
+    private fun updateAirplane() {
+        val airplane = Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+        netView.text = if (airplane) "AEREO" else netType
+        show(netView, netView.text.isNotEmpty())
+        show(signalView, !airplane)
+    }
+
+    private fun startTelephony() {
         val tm = getSystemService(TelephonyManager::class.java) ?: return
         try { tm.signalStrength?.let { signalView.level = it.level } } catch (e: Exception) {}
-        val cb = object : TelephonyCallback(), TelephonyCallback.SignalStrengthsListener {
+        val sig = object : TelephonyCallback(), TelephonyCallback.SignalStrengthsListener {
             override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
                 signalView.level = signalStrength.level
             }
         }
         try {
-            tm.registerTelephonyCallback(mainExecutor, cb)
-            telephonyCallback = cb
+            tm.registerTelephonyCallback(mainExecutor, sig)
+            signalCallback = sig
+        } catch (e: Exception) {}
+
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+            val disp = object : TelephonyCallback(), TelephonyCallback.DisplayInfoListener {
+                override fun onDisplayInfoChanged(telephonyDisplayInfo: TelephonyDisplayInfo) {
+                    netType = netLabel(telephonyDisplayInfo)
+                    updateAirplane()
+                }
+            }
+            try {
+                tm.registerTelephonyCallback(mainExecutor, disp)
+                displayCallback = disp
+            } catch (e: Exception) {}
+        }
+    }
+
+    private fun stopTelephony() {
+        val tm = getSystemService(TelephonyManager::class.java)
+        for (cb in listOfNotNull(signalCallback, displayCallback)) {
+            try { tm?.unregisterTelephonyCallback(cb) } catch (e: Exception) {}
+        }
+        signalCallback = null
+        displayCallback = null
+    }
+
+    private fun netLabel(info: TelephonyDisplayInfo): String = when (info.overrideNetworkType) {
+        TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+        TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED -> "5G"
+        TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA,
+        TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_ADVANCED_PRO -> "4G+"
+        else -> when (info.networkType) {
+            TelephonyManager.NETWORK_TYPE_NR -> "5G"
+            TelephonyManager.NETWORK_TYPE_LTE -> "4G"
+            TelephonyManager.NETWORK_TYPE_HSPAP, TelephonyManager.NETWORK_TYPE_HSPA,
+            TelephonyManager.NETWORK_TYPE_HSDPA, TelephonyManager.NETWORK_TYPE_HSUPA,
+            TelephonyManager.NETWORK_TYPE_UMTS, TelephonyManager.NETWORK_TYPE_TD_SCDMA -> "3G"
+            TelephonyManager.NETWORK_TYPE_GPRS, TelephonyManager.NETWORK_TYPE_EDGE,
+            TelephonyManager.NETWORK_TYPE_GSM -> "2G"
+            else -> ""
+        }
+    }
+
+    private fun startWifi() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        fun setWifi(onWifi: Boolean) = runOnUiThread {
+            wifiView.text = if (onWifi) "WIFI" else ""
+            show(wifiView, onWifi)
+        }
+        try {
+            setWifi(cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    setWifi(networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                }
+                override fun onLost(network: Network) = setWifi(false)
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            netCallback = cb
         } catch (e: Exception) {}
     }
 
-    private fun stopSignal() {
-        val cb = telephonyCallback ?: return
-        try { getSystemService(TelephonyManager::class.java)?.unregisterTelephonyCallback(cb) } catch (e: Exception) {}
-        telephonyCallback = null
+    private fun stopWifi() {
+        val cb = netCallback ?: return
+        try { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } catch (e: Exception) {}
+        netCallback = null
     }
 
     // ---------- Azioni ----------
@@ -288,8 +437,8 @@ class MainActivity : Activity() {
         if (!safeStart(Intent(AlarmClock.ACTION_SHOW_ALARMS))) toast("Nessuna app orologio trovata")
     }
 
-    private fun openPicker() {
-        startActivity(Intent(this, PickerActivity::class.java))
+    private fun openPicker(folder: Int) {
+        startActivity(Intent(this, PickerActivity::class.java).putExtra(PickerActivity.EXTRA_FOLDER, folder))
     }
 
     private fun safeStart(i: Intent): Boolean = try {
@@ -304,48 +453,23 @@ class MainActivity : Activity() {
             val sb = getSystemService("statusbar")
             Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(sb)
         } catch (t: Throwable) {
-            // Alcuni telefoni non lo permettono: si può sempre scorrere dal bordo in alto.
+            // Su alcuni telefoni non è permesso: resta lo swipe dal bordo in alto.
         }
     }
 
+    // ---------- Menu e dialoghi ----------
+
     private fun dialog() = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
 
-    private fun showMenu() {
-        val items = arrayOf(
-            "Aggiungi / togli app",
-            "Colore display",
-            "Sfondo nero (home + blocco)",
-            "Imposta come launcher predefinito",
-            "Impostazioni telefono",
-        )
-        dialog().setItems(items) { _, w ->
-            when (w) {
-                0 -> openPicker()
-                1 -> chooseColor()
-                2 -> blackWallpaper()
-                3 -> safeStart(Intent(Settings.ACTION_HOME_SETTINGS))
-                4 -> safeStart(Intent(Settings.ACTION_SETTINGS))
-            }
-        }.show()
+    private fun options(title: String?, labels: Array<String>, onPick: (Int) -> Unit) {
+        val b = dialog().setItems(labels) { _, w -> onPick(w) }
+        if (title != null) b.setTitle(title)
+        b.show()
     }
 
-    private fun editEntry(i: Int) {
-        val e = entries[i]
-        val items = arrayOf("Rinomina", "Sposta su", "Sposta giù", "Rimuovi")
-        dialog().setTitle(e.label).setItems(items) { _, w ->
-            when (w) {
-                0 -> rename(i)
-                1 -> if (i > 0) { Collections.swap(entries, i, i - 1); save() }
-                2 -> if (i < entries.size - 1) { Collections.swap(entries, i, i + 1); save() }
-                3 -> { entries.removeAt(i); save() }
-            }
-        }.show()
-    }
-
-    private fun rename(i: Int) {
-        val e = entries[i]
+    private fun textDialog(title: String, initial: String, onOk: (String) -> Unit) {
         val input = EditText(this).apply {
-            setText(e.label)
+            setText(initial)
             filters = arrayOf(InputFilter.LengthFilter(AppStore.MAX_LABEL))
             setSingleLine(true)
             setSelection(text.length)
@@ -355,20 +479,129 @@ class MainActivity : Activity() {
             addView(input, FrameLayout.LayoutParams(MATCH, WRAP))
         }
         val d = dialog()
-            .setTitle("Nuovo nome (max ${AppStore.MAX_LABEL})")
+            .setTitle(title)
             .setView(box)
             .setPositiveButton("OK") { _, _ ->
                 val n = input.text.toString().trim()
-                if (n.isNotEmpty()) {
-                    entries[i] = e.copy(label = n)
-                    save()
-                }
+                if (n.isNotEmpty()) onOk(n)
             }
             .setNegativeButton("Annulla", null)
             .create()
         d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         d.show()
         input.requestFocus()
+    }
+
+    private fun <T> move(list: MutableList<T>, i: Int, delta: Int) {
+        val j = i + delta
+        if (j in list.indices) {
+            Collections.swap(list, i, j)
+            save()
+        }
+    }
+
+    private fun showMenu() {
+        options(null, arrayOf(
+            "Aggiungi / togli app",
+            "Nuova cartella",
+            "Colore display",
+            "Sfondo nero (home + blocco)",
+            "Imposta come launcher predefinito",
+            "Impostazioni telefono",
+        )) { w ->
+            when (w) {
+                0 -> openPicker(-1)
+                1 -> newFolder(null)
+                2 -> chooseColor()
+                3 -> blackWallpaper()
+                4 -> safeStart(Intent(Settings.ACTION_HOME_SETTINGS))
+                5 -> safeStart(Intent(Settings.ACTION_SETTINGS))
+            }
+        }
+    }
+
+    private fun newFolder(then: ((Int) -> Unit)?) {
+        textDialog("Nome cartella (max ${AppStore.MAX_LABEL})", "") { name ->
+            items.add(FolderItem(name, mutableListOf()))
+            val idx = items.size - 1
+            if (then != null) then(idx) else save()
+        }
+    }
+
+    private fun chooseFolder(onPick: (FolderItem) -> Unit) {
+        val folders = items.filterIsInstance<FolderItem>()
+        val labels = (folders.map { it.name } + "+ Nuova cartella").toTypedArray()
+        options("Sposta in…", labels) { w ->
+            if (w < folders.size) onPick(folders[w])
+            else newFolder { idx -> onPick(items[idx] as FolderItem) }
+        }
+    }
+
+    private fun editHomeApp(i: Int) {
+        val e = (items[i] as AppItem).app
+        options(e.label, arrayOf("Rinomina", "Sposta su", "Sposta giù", "Metti in una cartella", "Rimuovi")) { w ->
+            when (w) {
+                0 -> textDialog("Nuovo nome (max ${AppStore.MAX_LABEL})", e.label) { n ->
+                    items[i] = AppItem(e.copy(label = n)); save()
+                }
+                1 -> move(items, i, -1)
+                2 -> move(items, i, 1)
+                3 -> chooseFolder { f ->
+                    f.apps.add(e)
+                    items.removeAt(i)
+                    save()
+                }
+                4 -> { items.removeAt(i); save() }
+            }
+        }
+    }
+
+    private fun editFolder(i: Int) {
+        val f = items[i] as FolderItem
+        options(f.name, arrayOf("Apri", "Rinomina", "Sposta su", "Sposta giù", "Elimina cartella")) { w ->
+            when (w) {
+                0 -> openFolder(i)
+                1 -> textDialog("Nuovo nome (max ${AppStore.MAX_LABEL})", f.name) { n -> f.name = n; save() }
+                2 -> move(items, i, -1)
+                3 -> move(items, i, 1)
+                4 -> dialog().setMessage("Eliminare la cartella \"${f.name}\"? Le app dentro tornano in home.")
+                    .setPositiveButton("Elimina") { _, _ ->
+                        items.removeAt(i)
+                        items.addAll(f.apps.map { AppItem(it) })
+                        save()
+                    }
+                    .setNegativeButton("Annulla", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun editFolderApp(j: Int) {
+        val f = items[openFolder] as FolderItem
+        val e = f.apps[j]
+        options(e.label, arrayOf("Rinomina", "Sposta su", "Sposta giù", "Sposta in home", "Rimuovi")) { w ->
+            when (w) {
+                0 -> textDialog("Nuovo nome (max ${AppStore.MAX_LABEL})", e.label) { n ->
+                    f.apps[j] = e.copy(label = n); save()
+                }
+                1 -> move(f.apps, j, -1)
+                2 -> move(f.apps, j, 1)
+                3 -> { f.apps.removeAt(j); items.add(AppItem(e)); save() }
+                4 -> { f.apps.removeAt(j); save() }
+            }
+        }
+    }
+
+    private fun folderMenu() {
+        val idx = openFolder
+        val f = items.getOrNull(idx) as? FolderItem ?: return
+        options(f.name, arrayOf("Aggiungi / togli app", "Rinomina cartella", "Chiudi cartella")) { w ->
+            when (w) {
+                0 -> openPicker(idx)
+                1 -> textDialog("Nuovo nome (max ${AppStore.MAX_LABEL})", f.name) { n -> f.name = n; save() }
+                2 -> closeFolder()
+            }
+        }
     }
 
     private fun chooseColor() {
@@ -404,7 +637,7 @@ class MainActivity : Activity() {
     }
 
     private fun save() {
-        AppStore.save(this, entries)
+        AppStore.save(this, items)
         renderList()
     }
 

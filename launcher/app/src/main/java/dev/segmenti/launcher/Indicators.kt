@@ -6,9 +6,10 @@ import android.graphics.Paint
 import android.view.View
 import kotlin.math.ceil
 
-/** 4 tacche di segnale, accese/spente come segmenti LCD. */
-class SignalView(ctx: Context, private val on: Int, private val off: Int) : View(ctx) {
+/** Tacche di segnale: si disegnano solo quelle accese, più una base sottile come riferimento. */
+class SignalView(ctx: Context, private val on: Int) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = ctx.dpf(1f) }
 
     var level: Int = 0
         set(v) {
@@ -18,31 +19,31 @@ class SignalView(ctx: Context, private val on: Int, private val off: Int) : View
 
     override fun onDraw(canvas: Canvas) {
         val n = 4
-        val gap = width * 0.12f
+        val gap = width * 0.14f
         val bw = (width - gap * (n - 1)) / n
-        for (i in 0 until n) {
+        paint.color = on
+        base.color = on
+        canvas.drawLine(0f, height - base.strokeWidth / 2, width.toFloat(), height - base.strokeWidth / 2, base)
+        for (i in 0 until level) {
             val h = height * (i + 1) / n.toFloat()
             val x = i * (bw + gap)
-            paint.color = if (i < level) on else off
             canvas.drawRect(x, height - h, x + bw, height.toFloat(), paint)
         }
     }
 }
 
-/** Batteria a 5 celle; il "polo" si accende quando è in carica. */
-class BatteryView(ctx: Context, private val on: Int, private val off: Int) : View(ctx) {
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+/** Batteria a 5 celle: contorno + solo le celle piene. */
+class BatteryView(ctx: Context, private val on: Int) : View(ctx) {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = on }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = ctx.dpf(1.5f)
         color = on
     }
     private var pct = 0
-    private var charging = false
 
-    fun set(percent: Int, isCharging: Boolean) {
+    fun set(percent: Int) {
         pct = percent.coerceIn(0, 100)
-        charging = isCharging
         invalidate()
     }
 
@@ -51,20 +52,16 @@ class BatteryView(ctx: Context, private val on: Int, private val off: Int) : Vie
         val nubW = width * 0.08f
         val bodyR = width - nubW - s
         canvas.drawRect(s / 2, s / 2, bodyR, height - s / 2, stroke)
-
-        fill.color = if (charging) on else off
         canvas.drawRect(bodyR + s / 2, height * 0.3f, width.toFloat(), height * 0.7f, fill)
 
         val cells = 5
         val lit = if (pct <= 0) 0 else ceil(pct / 20.0).toInt()
         val inset = s * 2
         val gap = s
-        val left = inset
         val right = bodyR - inset
-        val cw = (right - left - gap * (cells - 1)) / cells
-        for (i in 0 until cells) {
-            val x = left + i * (cw + gap)
-            fill.color = if (i < lit) on else off
+        val cw = (right - inset - gap * (cells - 1)) / cells
+        for (i in 0 until lit) {
+            val x = inset + i * (cw + gap)
             canvas.drawRect(x, inset, x + cw, height - inset, fill)
         }
     }
