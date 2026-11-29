@@ -153,13 +153,15 @@ class MainActivity : Activity() {
 
         // Ora grande: tocco -> Orologio
         timeView = seg(64f)
+        timeView.centered = true
         timeView.setPadding(0, dp(34), 0, 0)
         timeView.setOnClickListener { tap(it); openClock() }
-        root.addView(timeView, LinearLayout.LayoutParams(WRAP, WRAP))
+        root.addView(timeView, LinearLayout.LayoutParams(MATCH, WRAP))
 
         dateView = seg(13f)
+        dateView.centered = true
         dateView.setPadding(0, dp(16), 0, 0)
-        root.addView(dateView, LinearLayout.LayoutParams(WRAP, WRAP))
+        root.addView(dateView, LinearLayout.LayoutParams(MATCH, WRAP))
 
         scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -184,6 +186,7 @@ class MainActivity : Activity() {
 
     private fun addRow(label: String, onClick: () -> Unit, onLong: (() -> Unit)? = null, bottomExtra: Int = 0) {
         val row = seg(22f)
+        row.centered = true
         row.text = label
         row.setPadding(0, dp(14), 0, dp(14 + bottomExtra))
         row.setOnClickListener { tap(it); onClick() }
