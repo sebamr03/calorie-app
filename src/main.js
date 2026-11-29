@@ -25,6 +25,7 @@ let data = {
   templates: [],    // pasti salvati (solita colazione…)
   weights: {},      // { 'YYYY-MM-DD': kg }
   height: null,     // cm
+  checks: {},       // { 'YYYY-MM-DD': { creatina: true } }
 };
 const ui = {
   tab: 'diario',
@@ -335,6 +336,8 @@ function diaryHTML() {
     </div>
   </div>`;
 
+  html += creatineHTML();
+
   for (const [key, label] of MEALS) {
     const entries = (data.log[ui.date] || []).filter((e) => e.meal === key);
     const kc = entries.reduce((s, e) => s + e.kcal, 0);
@@ -491,8 +494,9 @@ function bindView() {
     if (a.dataset.act === 'recipe-return') { ui.picking = false; setTab('ricetta'); }
   };
   view.onclick = async (ev) => {
-    const el = ev.target.closest('[data-range],[data-act],[data-food],[data-editfood],[data-entry],[data-addmeal],[data-day],[data-ing],[data-tpl],[data-savetpl],[data-w]');
+    const el = ev.target.closest('[data-check],[data-range],[data-act],[data-food],[data-editfood],[data-entry],[data-addmeal],[data-day],[data-ing],[data-tpl],[data-savetpl],[data-w]');
     if (!el) return;
+    if (el.dataset.check) { toggleCheck(el.dataset.check); return; }
     if (el.dataset.tpl) { openTemplateSheet(el.dataset.tpl, ui.tab === 'alimenti'); return; }
     if (el.dataset.savetpl) { openSaveTemplateSheet(el.dataset.savetpl); return; }
     if (el.dataset.w) { openWeightSheet(el.dataset.w); return; }
@@ -880,6 +884,25 @@ function leaveRecipe() {
 }
 
 
+// ---------- Spunta giornaliera (creatina) ----------
+function isChecked(day, key) { return !!(data.checks[day] && data.checks[day][key]); }
+async function toggleCheck(key) {
+  const d = (data.checks[ui.date] ||= {});
+  if (d[key]) delete d[key]; else d[key] = true;
+  if (!Object.keys(d).length) delete data.checks[ui.date];
+  await save(); render();
+}
+function creatineHTML() {
+  const on = isChecked(ui.date, 'creatina');
+  const days = [];
+  for (let i = 6; i >= 0; i--) days.push(shiftKey(ui.date, -i));
+  return `<button class="card check-card ${on ? 'on' : ''}" data-check="creatina">
+    <span class="check-box">${on ? '✓' : ''}</span>
+    <span class="check-main"><b>Creatina</b><small>${on ? 'Presa' : 'Tocca quando la prendi'}</small></span>
+    <span class="check-week">${days.map((k) => `<i class="${isChecked(k, 'creatina') ? 'on' : ''} ${k === ui.date ? 'today' : ''}" title="${k}"></i>`).join('')}</span>
+  </button>`;
+}
+
 // ---------- Pasti salvati ----------
 function templateTotals(t) {
   return t.items.reduce((a, i) => ({ kcal: a.kcal + i.kcal, p: a.p + i.p, f: a.f + i.f, c: a.c + i.c }), { kcal: 0, p: 0, f: 0, c: 0 });
@@ -1091,7 +1114,7 @@ async function importBackup(file) {
     if (!d.log || !d.targets) throw new Error('formato');
     if (!confirm('Sostituire i dati attuali con quelli del backup?')) return;
     data = { targets: d.targets, custom: d.custom || [], log: d.log || {}, recent: d.recent || [],
-      templates: d.templates || [], weights: d.weights || {}, height: d.height || null };
+      templates: d.templates || [], weights: d.weights || {}, height: d.height || null, checks: d.checks || {} };
     await save(); render(); toast('Backup importato');
   } catch (e) { toast('File di backup non valido'); }
 }

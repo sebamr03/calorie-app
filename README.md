@@ -4,6 +4,7 @@
 - Target giornalieri di kcal, proteine, grassi e carboidrati con barre di avanzamento
 - Scansione del codice a barre → dati da Open Food Facts (salvati in locale dopo il primo uso)
 - Ricerca per nome su ~130 alimenti generici con porzioni (cucchiaio, scatoletta, uovo, fetta…) e su Open Food Facts
+- Spunta giornaliera della creatina con gli ultimi 7 giorni
 - Peso giornaliero con BMI (scala colorata) e grafico con media mobile
 - Pasti salvati: salva un pasto dal diario e riaggiungilo con un tocco
 - Ricette / meal prep: ingredienti + numero di porzioni (+ peso cotto facoltativo), poi si registra "1 porzione"
