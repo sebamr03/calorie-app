@@ -1,41 +1,48 @@
 /* ===== Calorie · stile iOS ===== */
 :root {
-  --bg: #f2f2f7;
+  --bg: #f5f4fb;
   --card: #ffffff;
-  --text: #000000;
-  --muted: #8a8a8e;
-  --line: rgba(60, 60, 67, .16);
-  --fill: rgba(118, 118, 128, .12);
-  --track: rgba(118, 118, 128, .16);
-  --accent: #34c759;
-  --accent-soft: rgba(52, 199, 89, .14);
-  --accent-text: #248a3d;
+  --text: #0d0f2e;
+  --muted: #8a89a0;
+  --line: rgba(60, 60, 100, .14);
+  --fill: rgba(110, 100, 180, .10);
+  --track: rgba(110, 100, 180, .14);
+  --g1: #7c4dff;            /* viola */
+  --g2: #ff3d9a;            /* rosa */
+  --g3: #ffb03b;            /* arancio */
+  --grad: linear-gradient(120deg, var(--g1) 0%, var(--g2) 55%, var(--g3) 100%);
+  --accent: #ff3d9a;
+  --accent-soft: rgba(255, 61, 154, .12);
+  --accent-text: #d81b7a;
   --danger: #ff3b30;
-  --p: #007aff;
-  --f: #ff9500;
-  --c: #30b0c7;
+  --p: #7c4dff;
+  --f: #f59e0b;
+  --c: #ff3d9a;
   --over: inherit;
   --radius: 12px;
-  --bar-bg: rgba(249, 249, 249, .82);
+  --bar-bg: rgba(250, 249, 255, .82);
   --tabbar-h: 54px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #000000;
-    --card: #1c1c1e;
+    --bg: #060820;
+    --card: #11163d;
     --text: #ffffff;
-    --muted: #8d8d93;
-    --line: rgba(84, 84, 88, .6);
-    --fill: rgba(118, 118, 128, .24);
-    --track: rgba(118, 118, 128, .3);
-    --accent: #30d158;
-    --accent-soft: rgba(48, 209, 88, .18);
-    --accent-text: #30d158;
+    --muted: #8e93c4;
+    --line: rgba(130, 140, 220, .22);
+    --fill: rgba(130, 140, 255, .14);
+    --track: rgba(130, 140, 255, .18);
+    --g1: #8f66ff;
+    --g2: #ff4fa8;
+    --g3: #ffbd52;
+    --accent: #ff4fa8;
+    --accent-soft: rgba(255, 79, 168, .18);
+    --accent-text: #ff6db8;
     --danger: #ff453a;
-    --p: #0a84ff;
-    --f: #ff9f0a;
-    --c: #40c8e0;
-    --bar-bg: rgba(22, 22, 24, .8);
+    --p: #9d7bff;
+    --f: #ffbd52;
+    --c: #ff4fa8;
+    --bar-bg: rgba(10, 13, 45, .82);
   }
 }
 
@@ -247,3 +254,15 @@ button.item:active { opacity: .5; }
 .scan-bottom input { flex: 1; }
 .scan-msg { position: absolute; left: 16px; right: 16px; top: 64%; color: #fff; text-align: center; font-size: 15px; }
 .bi { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* ---- Palette dell'icona: sfumatura viola → rosa → arancio ---- */
+.btn.primary { background: var(--grad); box-shadow: 0 6px 18px rgba(255, 61, 154, .25); }
+.addline .plus, .check-card.on .check-box { background: var(--grad); border-color: transparent; }
+.week .col.sel i { background: linear-gradient(0deg, var(--g1), var(--g2) 70%, var(--g3)); }
+.tabbar button.active { color: var(--accent-text); }
+.datenav .label, .topbar h1 { background: linear-gradient(100deg, var(--text) 55%, var(--g2) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.badge { background: var(--accent-soft); color: var(--accent-text); }
+@media (prefers-color-scheme: dark) {
+  .chip.on { background: #2a3170; }
+  .card { box-shadow: inset 0 0 0 .5px rgba(140, 150, 255, .12); }
+}

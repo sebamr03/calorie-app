@@ -335,8 +335,10 @@ function dayTotals(key) {
 function ringSVG(frac, over) {
   const R = 50, C = 2 * Math.PI * R, v = Math.max(0, Math.min(1, frac));
   return `<svg width="116" height="116" viewBox="0 0 116 116">
+    <defs><linearGradient id="ringg" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="var(--g1)"/><stop offset=".55" stop-color="var(--g2)"/><stop offset="1" stop-color="var(--g3)"/></linearGradient></defs>
     <circle cx="58" cy="58" r="${R}" fill="none" stroke="var(--line)" stroke-width="11"/>
-    ${v > 0 ? `<circle cx="58" cy="58" r="${R}" fill="none" stroke="var(--accent)" stroke-width="11"
+    ${v > 0 ? `<circle cx="58" cy="58" r="${R}" fill="none" stroke="url(#ringg)" stroke-width="11"
       stroke-linecap="round" stroke-dasharray="${C * v} ${C}"/>` : ''}
   </svg>`;
 }
@@ -1078,7 +1080,8 @@ function weightChartHTML() {
     <div class="chips" style="margin-bottom:10px">${chips}</div>
     <svg class="wchart" viewBox="0 0 ${W} ${H}" width="100%">
       ${grid}${dots}
-      <path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+      <defs><linearGradient id="wlg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="var(--g1)"/><stop offset=".55" stop-color="var(--g2)"/><stop offset="1" stop-color="var(--g3)"/></linearGradient></defs>
+      <path d="${line}" fill="none" stroke="url(#wlg)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
       <text x="${padL}" y="${H - 4}">${fmtD(from)}</text><text x="${W - padR}" y="${H - 4}" text-anchor="end">oggi</text>
     </svg>
     <div class="hint" style="margin:6px 0 0">Punti: pesate · linea: media degli ultimi 7 giorni</div></div>`;
