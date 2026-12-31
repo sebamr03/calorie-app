@@ -1182,7 +1182,13 @@ async function init() {
   }
   setTab('diario');
   if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+    // quando arriva una nuova versione, ricarica una volta da sola
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
   }
   // chiede al browser di non cancellare i dati salvati
   if (!NATIVE && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

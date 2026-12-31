@@ -29,6 +29,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Versione nei file (evita la cache del telefono)
+        run: |
+          V=${GITHUB_SHA::8}
+          sed -i "s|href=\"styles.css\"|href=\"styles.css?v=$V\"|; s|src=\"app.js\"|src=\"app.js?v=$V\"|" www/index.html
+          sed -i "s|'calorie-v[0-9]*'|'calorie-$V'|" www/sw.js
+          grep -n "?v=" www/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
