@@ -5,6 +5,8 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { BarcodeScanner } from '@capacitor-mlkit/barcode-scanning';
 import { BASE_FOODS } from './foods-db.js';
+import { BrowserMultiFormatReader } from '@zxing/browser';
+import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 
 const NATIVE = Capacitor.isNativePlatform();
 const STORE_KEY = 'calorie-data-v1';
@@ -144,7 +146,7 @@ const OFF_FIELDS = 'code,product_name,product_name_it,brands,nutriments,serving_
 
 async function offByBarcode(code) {
   const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=${OFF_FIELDS}`,
-    { headers: { 'User-Agent': OFF_UA } });
+    (NATIVE ? { headers: { 'User-Agent': OFF_UA } } : {}));
   if (res.status === 404) return { found: false };
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const j = await res.json();
@@ -154,7 +156,7 @@ async function offByBarcode(code) {
 async function fetchJSON(url, tries = 3) {
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': OFF_UA } });
+      const res = await fetch(url, (NATIVE ? { headers: { 'User-Agent': OFF_UA } } : {}));
       if (res.ok) return await res.json();
     } catch (e) { /* riprova */ }
     if (i < tries - 1) await new Promise((r) => setTimeout(r, 700));
@@ -202,12 +204,46 @@ function adoptOffFood(food) {
   return f;
 }
 
+// ---------- Scanner (versione web / iPhone) ----------
+function scanBarcodeWeb() {
+  return new Promise((resolve) => {
+    const root = document.createElement('div');
+    root.className = 'scanner';
+    root.innerHTML = `<video playsinline muted autoplay></video>
+      <div class="scan-frame"></div>
+      <div class="scan-top"><span>Inquadra il codice a barre</span><button class="iconbtn" data-x aria-label="Chiudi">✕</button></div>
+      <div class="scan-bottom"><input type="text" inputmode="numeric" placeholder="…oppure scrivi il codice"><button class="btn primary" data-ok>OK</button></div>
+      <div class="scan-msg"></div>`;
+    document.body.appendChild(root);
+    let controls = null, done = false;
+    const finish = (code) => {
+      if (done) return; done = true;
+      try { controls && controls.stop(); } catch (e) { /* */ }
+      root.remove();
+      resolve(code ? String(code).trim() : null);
+    };
+    root.querySelector('[data-x]').onclick = () => finish(null);
+    const inp = root.querySelector('input');
+    root.querySelector('[data-ok]').onclick = () => finish(inp.value || null);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') finish(inp.value || null); };
+    const hints = new Map();
+    hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A, BarcodeFormat.UPC_E]);
+    hints.set(DecodeHintType.TRY_HARDER, true);
+    const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 120 });
+    reader.decodeFromConstraints({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+      root.querySelector('video'), (result) => {
+        if (result && !done) { if (navigator.vibrate) navigator.vibrate(60); finish(result.getText()); }
+      })
+      .then((c) => { controls = c; if (done) c.stop(); })
+      .catch(() => {
+        root.querySelector('.scan-msg').textContent = 'Fotocamera non disponibile: consenti l\'accesso nelle impostazioni o scrivi il codice qui sotto.';
+      });
+  });
+}
+
 // ---------- Scanner ----------
 async function scanBarcode() {
-  if (!NATIVE) {
-    const code = prompt('Scanner disponibile solo nell\'app Android.\nInserisci il codice a barre:');
-    return code ? code.trim() : null;
-  }
+  if (!NATIVE) return scanBarcodeWeb();
   try {
     const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable();
     if (!available) {
@@ -1101,6 +1137,11 @@ async function exportBackup() {
       await Share.share({ title: 'Backup Calorie', url: r.uri, dialogTitle: 'Salva o invia il backup' });
     } catch (e) { if (!/cancel/i.test(String(e?.message))) toast('Esportazione non riuscita'); }
   } else {
+    const file = new File([json], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: 'Backup Calorie' }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     a.download = name; a.click();
@@ -1140,5 +1181,10 @@ async function init() {
     App.addListener('resume', () => { if (ui.tab === 'diario') render(); });
   }
   setTab('diario');
+  if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  // chiede al browser di non cancellare i dati salvati
+  if (!NATIVE && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
 init();
