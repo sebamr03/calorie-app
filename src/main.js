@@ -302,8 +302,8 @@ function render() {
   const top = $('#topbar');
   const view = $('#view');
   if (ui.tab === 'diario') { top.innerHTML = dateNavHTML(); view.innerHTML = diaryHTML(); }
-  if (ui.tab === 'ricetta') { top.innerHTML = `<button class="iconbtn" data-act="recipe-back" aria-label="Indietro">‹</button><h1>${ui.recipe && ui.recipe.id ? 'Modifica ricetta' : 'Nuova ricetta'}</h1>`; view.innerHTML = recipeHTML(); }
-  if (ui.tab === 'aggiungi' && ui.picking) { top.innerHTML = `<button class="iconbtn" data-act="recipe-return" aria-label="Torna alla ricetta">‹</button><h1>Ingrediente</h1>`; view.innerHTML = addHTML(); }
+  if (ui.tab === 'ricetta') { top.innerHTML = `<button class="iconbtn" data-act="recipe-back" aria-label="Indietro"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h1>${ui.recipe && ui.recipe.id ? 'Modifica ricetta' : 'Nuova ricetta'}</h1>`; view.innerHTML = recipeHTML(); }
+  if (ui.tab === 'aggiungi' && ui.picking) { top.innerHTML = `<button class="iconbtn" data-act="recipe-return" aria-label="Torna alla ricetta"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h1>Ingrediente</h1>`; view.innerHTML = addHTML(); }
   else if (ui.tab === 'aggiungi') { top.innerHTML = `<h1>Aggiungi</h1>${ui.date !== todayKey() ? `<span class="badge">${esc(dateLabel(ui.date))}</span>` : ''}`; view.innerHTML = addHTML(); }
   if (ui.tab === 'alimenti') { top.innerHTML = '<h1>I miei alimenti</h1>'; view.innerHTML = foodsHTML(); }
   if (ui.tab === 'peso') { top.innerHTML = '<h1>Peso</h1>'; view.innerHTML = weightHTML(); }
@@ -320,9 +320,9 @@ function dateLabel(k) {
 function dateNavHTML() {
   const d = parseKey(ui.date);
   return `<div class="datenav">
-    <button class="iconbtn" data-act="prev" aria-label="Giorno precedente">‹</button>
-    <div class="label" data-act="today">${esc(dateLabel(ui.date))}<small>${esc(d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' }))}</small></div>
-    <button class="iconbtn" data-act="next" aria-label="Giorno successivo">›</button>
+    <div class="label" data-act="today"><small>${esc(d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' }))}</small>${esc(dateLabel(ui.date))}</div>
+    <button class="iconbtn" data-act="prev" aria-label="Giorno precedente"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button class="iconbtn" data-act="next" aria-label="Giorno successivo"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
   </div>`;
 }
 
@@ -377,7 +377,7 @@ function diaryHTML() {
   for (const [key, label] of MEALS) {
     const entries = (data.log[ui.date] || []).filter((e) => e.meal === key);
     const kc = entries.reduce((s, e) => s + e.kcal, 0);
-    html += `<div class="card"><div class="meal-head"><h3>${label}</h3><span class="kc">${r0(kc)} kcal</span></div>`;
+    html += `<div class="group-head"><span>${label}</span><span>${r0(kc)} kcal</span></div><div class="card group">`;
     if (!entries.length) html += `<div class="empty">Nessun alimento</div>`;
     for (const e of entries) {
       html += `<div class="entry" data-entry="${e.id}">
@@ -385,9 +385,9 @@ function diaryHTML() {
         <div class="meta">${esc(qtyLabel(e))} · <span class="dot-p">P ${fmt1(e.p)}</span> · <span class="dot-f">G ${fmt1(e.f)}</span> · <span class="dot-c">C ${fmt1(e.c)}</span></div></div>
         <div class="kcal">${r0(e.kcal)}</div></div>`;
     }
-    html += `<button class="addline" data-addmeal="${key}">+ Aggiungi a ${label.toLowerCase()}</button>`;
-    if (entries.length) html += `<button class="linkbtn" data-savetpl="${key}">☆ Salva come pasto tipo</button>`;
+    html += `<button class="addline" data-addmeal="${key}"><span class="plus">+</span> Aggiungi alimento</button>`;
     html += `</div>`;
+    if (entries.length) html += `<button class="linkbtn" data-savetpl="${key}">Salva come pasto tipo</button>`;
   }
 
   html += weekHTML();
@@ -428,8 +428,8 @@ function foodRowHTML(f, attr = 'data-food') {
 function addHTML() {
   const q = ui.query;
   let html = `<div class="actions">
-      <button class="btn primary" data-act="scan">▦ Scansiona</button>
-      <button class="btn" data-act="newfood">✎ Crea alimento</button>
+      <button class="btn primary" data-act="scan"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>Scansiona</button>
+      <button class="btn" data-act="newfood"><svg class="bi" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z"/></svg>Crea alimento</button>
     </div>
     <div class="searchbar"><input id="q" type="search" placeholder="Cerca: olio evo, tonno, pasta…" value="${esc(q)}" autocomplete="off" /></div>`;
   if (ui.picking) html += `<div class="hint">Scegli un ingrediente per <b>${esc(ui.recipe.name || 'la ricetta')}</b>: cercalo, scansionalo o crealo.</div>`;
@@ -477,7 +477,7 @@ function foodsHTML() {
     : `<div class="hint">Crea una ricetta con gli ingredienti che usi e il numero di porzioni (es. 500 g di lenticchie divise in 5 vaschette): poi la aggiungi al diario come "1 porzione".</div>`;
   html += `<div class="section-title">Pasti salvati</div>`;
   html += data.templates.length ? `<div class="list">${data.templates.map(templateRowHTML).join('')}</div>`
-    : `<div class="hint">Nel diario, sotto un pasto, tocca "☆ Salva come pasto tipo" (es. la tua solita colazione): poi lo riaggiungi tutto con un tocco da "Aggiungi".</div>`;
+    : `<div class="hint">Nel diario, sotto un pasto, tocca "Salva come pasto tipo" (es. la tua solita colazione): poi lo riaggiungi tutto con un tocco da "Aggiungi".</div>`;
   html += `<div class="section-title">Alimenti</div>`;
   if (!mine.length) return html + `<div class="hint">Qui trovi gli alimenti che crei e i prodotti scansionati (salvati automaticamente, così li ritrovi anche senza connessione). Tocca un alimento per modificarne i valori.</div>`;
   html += `<div class="hint">Tocca un alimento per modificarlo.</div>`;
@@ -851,7 +851,7 @@ function recipeHTML() {
       ${ing || '<div class="empty">Nessun ingrediente</div>'}
       <div class="actions" style="margin:10px 0 0">
         <button class="btn" data-act="add-ingredient">+ Ingrediente</button>
-        <button class="btn" data-act="scan-ingredient">▦ Scansiona</button>
+        <button class="btn" data-act="scan-ingredient"><svg class="bi" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M8 9v6M11 9v6M14 9v6M17 9v6"/></svg>Scansiona</button>
       </div>
     </div>
     <div class="card"><h2>Valori per porzione</h2><div id="r-values">${recipeValuesHTML()}</div></div>
@@ -1040,7 +1040,7 @@ function bmiCardHTML() {
   const [cat, col] = bmiCategory(bmi);
   const ticks = [18.5, 25, 30];
   const range = [18.5 * h * h, 24.9 * h * h];
-  return `<div class="card"><h2>BMI <button class="linkbtn inline" data-act="edit-height">altezza ${r0(data.height)} cm ✎</button></h2>
+  return `<div class="card"><h2>BMI <button class="linkbtn inline" data-act="edit-height">altezza ${r0(data.height)} cm · Modifica</button></h2>
     <div class="bmi-head"><b style="color:${col}">${fmt1(bmi)}</b><span class="bmi-cat" style="background:${col}">${cat}</span></div>
     <div class="bmi-scale"><div class="bmi-bar"></div><i class="bmi-marker" style="left:${bmiPos(bmi)}%"></i></div>
     <div class="bmi-ticks">${ticks.map((t) => `<span style="left:${bmiPos(t)}%">${String(t).replace('.', ',')}</span>`).join('')}</div>
